@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.auth_security import mask_ip
+from app.core.config import get_settings
 from app.core.exceptions import AppError, NotFoundError
 from app.models.auth import AuthUser
 from app.models.finance import (
@@ -32,7 +33,10 @@ from app.models.finance import (
     RefundTransaction,
 )
 from app.models.tenant import Applicant, Application, Centre, CentreSetting
+from app.services.notification_service import NotificationService
 from app.utils.redaction import redact_value
+
+_notif = NotificationService()
 
 ZERO = Decimal("0.00")
 _SQLITE_PAY_LOCK = threading.Lock()
@@ -439,7 +443,26 @@ def record_application_payment(
     finally:
         if lock_ctx is not None:
             lock_ctx.release()
-    return _serialize_payment(tx, receipt_number=rcpt_no, remaining_balance=remaining), False
+    result = _serialize_payment(tx, receipt_number=rcpt_no, remaining_balance=remaining)
+    pay_evt = "PARTIAL_PAYMENT_RECEIVED" if remaining > ZERO else "PAYMENT_RECEIVED"
+    cfg = get_settings()
+    _notif.emit_payment_event(
+        db,
+        settings=cfg,
+        tenant_id=tenant_id,
+        payment_id=tx.id,
+        event_type=pay_evt,
+        request_id=request_id,
+    )
+    _notif.emit_payment_event(
+        db,
+        settings=cfg,
+        tenant_id=tenant_id,
+        payment_id=tx.id,
+        event_type="RECEIPT_GENERATED",
+        request_id=request_id,
+    )
+    return result, False
 
 
 def get_receipt_pdf_context(db: Session, *, tenant_id: str, payment_id: str) -> dict[str, Any]:
@@ -597,6 +620,15 @@ def create_and_complete_manual_refund(
         metadata={"amount": _fmt(amt), "type": rtype, "manual": True},
     )
     db.commit()
+    _notif.emit_payment_event(
+        db,
+        settings=get_settings(),
+        tenant_id=tenant_id,
+        payment_id=tx.id,
+        event_type="REFUND_COMPLETED",
+        refund_id=ref_tx.id,
+        request_id=request_id,
+    )
     return ref_tx, False
 
 

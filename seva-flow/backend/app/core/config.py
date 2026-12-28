@@ -148,6 +148,52 @@ class Settings(BaseSettings):
     cashfree_webhook_secret: str = Field(default="")
     employee_can_record_payments: bool = Field(default=False)
 
+    # Phase 7 Notifications: In-app, Email, India DLT SMS & Official WhatsApp Business Platform
+    notification_default_language: Literal["en", "ta"] = Field(default="en")
+    notification_max_retries: int = Field(default=4, ge=1, le=10)
+    notification_retry_base_seconds: int = Field(default=60, ge=1, le=3600)
+    centre_default_monthly_notification_quota: int = Field(default=1000, ge=1, le=10_000_000)
+    notification_rate_limit_per_minute: int = Field(default=30, ge=1, le=10_000)
+    notification_retention_days: int = Field(default=365, ge=7, le=3650)
+    notification_webhook_max_age_seconds: int = Field(default=300, ge=30, le=3600)
+
+    email_webhook_secret: str = Field(default="")
+    email_unit_cost_inr: str = Field(default="0.00")
+
+    sms_provider: Literal["disabled", "msg91", "http_generic"] = Field(default="disabled")
+    sms_api_key: str = Field(default="")
+    sms_sender_id: str = Field(default="")
+    sms_dlt_entity_id: str = Field(default="")
+    sms_default_route: Literal["transactional"] = Field(default="transactional")
+    sms_api_base_url: str = Field(default="")
+    sms_webhook_secret: str = Field(default="")
+    sms_unit_cost_inr: str = Field(default="0.00")
+
+    whatsapp_provider: Literal["disabled", "meta_cloud"] = Field(default="disabled")
+    whatsapp_phone_number_id: str = Field(default="")
+    whatsapp_business_account_id: str = Field(default="")
+    whatsapp_access_token: str = Field(default="")
+    whatsapp_api_version: str = Field(default="v21.0")
+    whatsapp_app_secret: str = Field(default="")
+    whatsapp_webhook_verify_token: str = Field(default="")
+    whatsapp_unit_cost_inr: str = Field(default="0.00")
+
+    # Phase 8 Workforce, Attendance & Payroll Defaults
+    default_work_timezone: str = Field(default="Asia/Kolkata")
+    default_shift_start: str = Field(default="09:30")
+    default_shift_end: str = Field(default="18:30")
+    default_shift_break_minutes: int = Field(default=60, ge=0, le=240)
+    default_grace_minutes: int = Field(default=15, ge=0, le=120)
+    payroll_days_per_month: int = Field(default=30, ge=20, le=31)
+
+    # Phase 10 SaaS Subscription Billing (strictly separate from Phase 6 centre customer payments)
+    subscription_gateway_provider: Literal["none", "razorpay", "cashfree"] = Field(default="none")
+    subscription_razorpay_webhook_secret: str = Field(default="")
+    subscription_cashfree_webhook_secret: str = Field(default="")
+    subscription_default_trial_days: int = Field(default=14, ge=0, le=90)
+    subscription_default_tax_rate_pct: str = Field(default="0.00")
+    subscription_gst_verified_billing: bool = Field(default=False)
+
     @field_validator("api_v1_prefix")
     @classmethod
     def _validate_prefix(cls, value: str) -> str:
@@ -249,6 +295,22 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "R2 bucket, endpoint/account ID, access key, and secret key are required "
                     "when STORAGE_BACKEND=r2 in production."
+                )
+            if self.sms_provider != "disabled" and (
+                not self.sms_api_key.strip() or not self.sms_sender_id.strip()
+            ):
+                raise ValueError(
+                    "SMS_API_KEY and SMS_SENDER_ID are required when SMS_PROVIDER is enabled "
+                    "in production."
+                )
+            if self.whatsapp_provider == "meta_cloud" and not (
+                self.whatsapp_phone_number_id.strip()
+                and self.whatsapp_access_token.strip()
+                and self.whatsapp_app_secret.strip()
+            ):
+                raise ValueError(
+                    "WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_ACCESS_TOKEN, and WHATSAPP_APP_SECRET "
+                    "are required when WHATSAPP_PROVIDER=meta_cloud in production."
                 )
         elif self.app_env == "staging":
             if "*" in self.cors_allowed_origins:

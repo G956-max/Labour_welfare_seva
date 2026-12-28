@@ -19,6 +19,7 @@ from app.core.auth_security import (
     validate_email_address,
     validate_phone_number,
 )
+from app.core.config import get_settings
 from app.core.exceptions import AppError, NotFoundError
 from app.models.applications import (
     ApplicationAssignment,
@@ -34,7 +35,20 @@ from app.models.applications import (
 from app.models.auth import AuthUser
 from app.models.tenant import Applicant, Application, CentreMember, CentreSetting
 from app.services.application_workflow import validate_transition
+from app.services.notification_service import NotificationService
 from app.utils.redaction import redact_value
+
+_notif = NotificationService()
+
+_STATUS_TO_EVENT: dict[str, str] = {
+    "SUBMITTED": "APPLICATION_SUBMITTED",
+    "UNDER_REVIEW": "APPLICATION_UNDER_REVIEW",
+    "DOCUMENT_REQUIRED": "DOCUMENTS_REQUESTED",
+    "APPROVED": "APPLICATION_APPROVED",
+    "REJECTED": "APPLICATION_REJECTED",
+    "COMPLETED": "APPLICATION_COMPLETED",
+    "CANCELLED": "APPLICATION_CANCELLED",
+}
 
 
 def _utcnow() -> datetime:
@@ -645,7 +659,16 @@ def create_application_v4(
         request_id=request_id,
     )
     db.commit()
-    return serialize_application(db, app_row, applicant.full_name), False
+    result = serialize_application(db, app_row, applicant.full_name)
+    _notif.emit_application_event(
+        db,
+        settings=get_settings(),
+        tenant_id=tenant_id,
+        event_type="APPLICATION_CREATED",
+        application_id=app_row.id,
+        request_id=request_id,
+    )
+    return result, False
 
 
 def search_applications(
@@ -794,7 +817,30 @@ def transition_application(
         request_id=request_id,
     )
     db.commit()
-    return serialize_application(db, app_row, applicant_name)
+    result = serialize_application(db, app_row, applicant_name)
+    evt = _STATUS_TO_EVENT.get(nxt)
+    if evt:
+        _notif.emit_application_event(
+            db,
+            settings=get_settings(),
+            tenant_id=tenant_id,
+            event_type=evt,
+            application_id=app_row.id,
+            extra_vars={"reason": reason.strip()[:200]} if reason.strip() else None,
+            event_key_suffix=f"{curr}-{nxt}",
+            request_id=request_id,
+        )
+    if nxt == "SUBMITTED":
+        _notif.emit_application_event(
+            db,
+            settings=get_settings(),
+            tenant_id=tenant_id,
+            event_type="APPLICATION_RECEIVED",
+            application_id=app_row.id,
+            event_key_suffix="recv",
+            request_id=request_id,
+        )
+    return result
 
 
 def assign_application(
@@ -849,7 +895,18 @@ def assign_application(
         request_id=request_id,
     )
     db.commit()
-    return serialize_application(db, app_row, applicant_name)
+    result = serialize_application(db, app_row, applicant_name)
+    _notif.emit_application_event(
+        db,
+        settings=get_settings(),
+        tenant_id=tenant_id,
+        event_type="APPLICATION_ASSIGNED",
+        application_id=app_row.id,
+        target_user_id=assigned_to_user_id,
+        event_key_suffix=assigned_to_user_id,
+        request_id=request_id,
+    )
+    return result
 
 
 def verify_application_documents(
@@ -920,7 +977,17 @@ def verify_application_documents(
             )
         )
     db.commit()
-    return serialize_application(db, app_row, applicant_name)
+    result = serialize_application(db, app_row, applicant_name)
+    _notif.emit_application_event(
+        db,
+        settings=get_settings(),
+        tenant_id=tenant_id,
+        event_type="DOCUMENTS_VERIFIED",
+        application_id=app_row.id,
+        event_key_suffix=str(len(items)),
+        request_id=request_id,
+    )
+    return result
 
 
 def list_application_history(

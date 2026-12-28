@@ -67,6 +67,53 @@ EXPECTED_TABLES = {
     "cash_movements",
     "financial_audit_logs",
     "payment_webhook_events",
+    "notifications",
+    "notification_preferences",
+    "notification_consents",
+    "notification_templates",
+    "notification_jobs",
+    "notification_deliveries",
+    "centre_notification_quotas",
+    "notification_webhook_events",
+    "notification_audit_logs",
+    "centre_working_schedules",
+    "employee_shifts",
+    "centre_employees",
+    "employee_permissions",
+    "employee_attendance",
+    "attendance_corrections",
+    "leave_types",
+    "employee_leave_balances",
+    "employee_leave_requests",
+    "payroll_records",
+    "payroll_components",
+    "payroll_adjustments",
+    "salary_payments",
+    "employee_advances",
+    "advance_recoveries",
+    "employee_documents",
+    "employee_audit_logs",
+    "generated_report_metadata",
+    "scheduled_reports",
+    "report_generation_jobs",
+    "business_insight_records",
+    "report_access_audit_logs",
+    "subscription_plans",
+    "plan_entitlements",
+    "centre_subscriptions",
+    "subscription_history",
+    "subscription_invoice_sequences",
+    "subscription_invoices",
+    "subscription_payments",
+    "subscription_refunds",
+    "subscription_usage_events",
+    "subscription_usage_counters",
+    "subscription_plan_changes",
+    "subscription_webhook_events",
+    "platform_settings",
+    "support_tickets",
+    "support_ticket_messages",
+    "platform_audit_logs",
 }
 
 
@@ -85,7 +132,7 @@ def test_alembic_migrations_upgrade_downgrade_cycle(isolated_db_url: str) -> Non
             perm_count = conn.execute(text("SELECT count(*) FROM permissions")).scalar_one()
             user_count = conn.execute(text("SELECT count(*) FROM auth_users")).scalar_one()
             centre_count = conn.execute(text("SELECT count(*) FROM centres")).scalar_one()
-        assert rev == "0007_financial_management"
+        assert rev == "0011_saas_billing"
         assert EXPECTED_TABLES.issubset(set(inspect(engine).get_table_names()))
         assert role_count == 5
         assert perm_count == 6
@@ -99,6 +146,6 @@ def test_alembic_migrations_upgrade_downgrade_cycle(isolated_db_url: str) -> Non
         command.upgrade(alembic_cfg, "head")
         with engine.connect() as conn:
             rev_after = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-        assert rev_after == "0007_financial_management"
+        assert rev_after == "0011_saas_billing"
     finally:
         engine.dispose()

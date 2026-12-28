@@ -32,6 +32,7 @@ from app.services.file_validation import (
     spool_and_validate_upload,
 )
 from app.services.malware_scanner import MalwareScanner
+from app.services.notification_service import NotificationService
 from app.services.storage_service import (
     StorageNotConfiguredError,
     StorageSecurityError,
@@ -485,7 +486,18 @@ def upload_application_document(
             metadata={"size_bytes": info.file_size_bytes, "version": version_no},
         )
         db.commit()
-        return serialize_document(doc, duplicate_match=dup_exists), False
+        result = serialize_document(doc, duplicate_match=dup_exists)
+        NotificationService().emit_application_event(
+            db,
+            settings=settings,
+            tenant_id=tenant_id,
+            event_type="DOCUMENT_UPLOADED",
+            application_id=app_row.id,
+            extra_vars={"document_label": doc.label or doc.document_type},
+            event_key_suffix=f"{doc.id}-v{version_no}",
+            request_id=request_id,
+        )
+        return result, False
     except Exception:
         if reserved:
             release_reserved_quota(db, tenant_id=tenant_id, byte_count=info.file_size_bytes)

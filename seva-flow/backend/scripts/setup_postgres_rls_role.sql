@@ -37,6 +37,13 @@ REVOKE UPDATE, DELETE, TRUNCATE ON TABLE document_audit_logs FROM sevaflow_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE financial_audit_logs FROM sevaflow_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE cash_movements FROM sevaflow_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE expense_approvals FROM sevaflow_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE notification_audit_logs FROM sevaflow_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE attendance_corrections FROM sevaflow_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE payroll_adjustments FROM sevaflow_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE employee_audit_logs FROM sevaflow_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE report_access_audit_logs FROM sevaflow_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE subscription_history FROM sevaflow_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE platform_audit_logs FROM sevaflow_app;
 
 -- 5. Never allow runtime app role to drop or truncate tables or alter alembic_version.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE alembic_version FROM sevaflow_app;
