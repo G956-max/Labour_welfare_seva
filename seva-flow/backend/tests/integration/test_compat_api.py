@@ -1,0 +1,220 @@
+"""End-to-end integration tests for the connected frontend compatibility API."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from app.core.config import Settings
+from app.main import create_app
+from fastapi.testclient import TestClient
+
+CSRF = {"X-Requested-With": "maiyam"}
+TINY_PNG = (
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+def _migrated_settings(db_url: str) -> Settings:
+    backend_dir = Path(__file__).resolve().parents[2]
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "migrations"))
+    cfg.attributes["database_url"] = db_url
+    command.upgrade(cfg, "head")
+
+    fe_dir = Path("d:/sevaflow/sevaflow/web/public")
+    return Settings(
+        _env_file=None,
+        app_env="testing",
+        database_url=db_url,
+        allowed_hosts=["testserver", "127.0.0.1", "localhost"],
+        frontend_dir=str(fe_dir) if fe_dir.is_dir() else "",
+        secret_key="test-secret-key-for-aes-gcm-only",
+        admin_username="admin",
+        admin_password="TestAdminPass!2026",
+        cookie_secure=False,
+    )
+
+
+def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str) -> None:
+    settings = _migrated_settings(isolated_db_url)
+    app = create_app(settings)
+
+    with TestClient(app) as tc:
+        # Health & readiness stay healthy alongside compat API
+        assert tc.get("/api/v1/health").status_code == 200
+        assert tc.get("/api/v1/ready").status_code == 200
+
+        # Frontend routes when mounted
+        if settings.frontend_dir:
+            root_redir = tc.get("/", follow_redirects=False)
+            assert root_redir.status_code == 302
+            assert root_redir.headers["location"] == "/login"
+            assert tc.get("/login").status_code == 200
+            assert tc.get("/logo.jpg").status_code == 200
+
+        # CSRF enforced on state-changing /api calls
+        assert tc.post("/api/login", json={"username": "admin", "password": "x"}).status_code == 403
+
+        # Unified Admin login & locked password
+        login_res = tc.post(
+            "/api/login",
+            json={"username": "admin", "password": "TestAdminPass!2026"},
+            headers=CSRF,
+        )
+        assert login_res.status_code == 200
+        assert login_res.json()["user"]["role"] == "admin"
+
+        me = tc.get("/api/me").json()["user"]
+        assert me["passwordLocked"] is True
+
+        chpw = tc.post(
+            "/api/me/password",
+            json={"current": "TestAdminPass!2026", "next": "another123"},
+            headers=CSRF,
+        )
+        assert chpw.status_code == 403
+
+        # Admin creates Manager with Aadhaar, Photo, Signature & details
+        mgr_res = tc.post(
+            "/api/users",
+            json={
+                "name": "Ravi Manager",
+                "aadhaar": "234567890123",
+                "mobile": "9876543210",
+                "photo": TINY_PNG,
+                "signature": TINY_PNG,
+                "details": {"district": "Tiruppur", "qualification": "B.Com"},
+                "username": "ravi.mgr",
+                "password": "mgrPassword1",
+                "role": "manager",
+            },
+            headers=CSRF,
+        )
+        assert mgr_res.status_code == 200
+
+        # Configure UPI ID & generate dynamic QR
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "upserts": {
+                        "customers": [
+                            {
+                                "id": "c1",
+                                "name": "Senthil",
+                                "mobile": "9999999999",
+                                "aadhaar": "345678901234",
+                            }
+                        ]
+                    },
+                    "deletes": {},
+                    "docs": {
+                        "settings": {
+                            "centerName": "Labour Welfare Seva",
+                            "upiId": "center@okaxis",
+                            "upiName": "Labour Welfare Seva",
+                            "services": [],
+                        }
+                    },
+                },
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
+
+        qr_res = tc.get("/api/upi-qr?amount=175&note=R-00001")
+        assert qr_res.status_code == 200
+        assert "am=175.00" in qr_res.json()["upiUrl"]
+        assert qr_res.json()["qrDataUrl"].startswith("data:image/png;base64,")
+
+        # AES-256-GCM secret roundtrip
+        enc = tc.post("/api/secret/encrypt", json={"text": "portal-pw"}, headers=CSRF).json()[
+            "blob"
+        ]
+        assert enc.startswith("gcm:")
+        dec = tc.post("/api/secret/decrypt", json={"blob": enc}, headers=CSRF).json()["text"]
+        assert dec == "portal-pw"
+
+        # Atomic receipt number
+        r1 = tc.post("/api/receipt-no", json={"prefix": "R"}, headers=CSRF).json()["receiptNo"]
+        r2 = tc.post("/api/receipt-no", json={"prefix": "R"}, headers=CSRF).json()["receiptNo"]
+        assert r1 == "R-00001" and r2 == "R-00002"
+
+        # Manager logs in & creates Employee
+        tc.post("/api/logout", json={}, headers=CSRF)
+        m_log = tc.post(
+            "/api/login",
+            json={"username": "ravi.mgr", "password": "mgrPassword1"},
+            headers=CSRF,
+        )
+        assert m_log.status_code == 200
+        assert tc.get("/api/lookup-aadhaar?aadhaar=345678901234").json()["found"] is True
+
+        emp_res = tc.post(
+            "/api/users",
+            json={
+                "name": "Divya Emp",
+                "aadhaar": "456789012345",
+                "username": "divya.emp",
+                "password": "empPassword1",
+                "role": "employee",
+            },
+            headers=CSRF,
+        )
+        assert emp_res.status_code == 200
+
+        # Sync application handled by Employee & verify weekly leaderboard ranking
+        from datetime import UTC, datetime
+
+        now_iso = datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
+        tc.post(
+            "/api/sync",
+            json={
+                "upserts": {
+                    "applications": [
+                        {
+                            "id": "app1",
+                            "customerId": "c1",
+                            "service": "Income Certificate",
+                            "fee": 250,
+                            "paid": 250,
+                            "receiptNo": r1,
+                            "handledBy": "Divya Emp",
+                            "status": "Completed",
+                            "createdAt": now_iso,
+                        }
+                    ]
+                },
+                "deletes": {},
+                "docs": {},
+            },
+            headers=CSRF,
+        )
+
+        # Employee logs in and checks leaderboard (privacy-safe!) + ledger restriction
+        tc.post("/api/logout", json={}, headers=CSRF)
+        e_log = tc.post(
+            "/api/login",
+            json={"username": "divya.emp", "password": "empPassword1"},
+            headers=CSRF,
+        )
+        assert e_log.status_code == 200
+        lb = tc.get("/api/leaderboard").json()
+        assert lb["topEmployee"]["name"] == "Divya Emp"
+        assert lb["topEmployee"]["income"] == 250
+        assert lb["topTeam"]["managerName"] == "Ravi Manager"
+        assert lb["topTeam"]["teamIncome"] == 250
+        assert "456789012345" not in str(lb)
+        assert "234567890123" not in str(lb)
+        assert tc.get("/api/data").json()["ledger"] == []
+        assert (
+            tc.post(
+                "/api/sync",
+                json={"upserts": {}, "deletes": {"applications": ["app1"]}, "docs": {}},
+                headers=CSRF,
+            ).status_code
+            == 403
+        )

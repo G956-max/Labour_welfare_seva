@@ -1,0 +1,20 @@
+# Production-oriented Compose override.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# In production, prefer managed PostgreSQL with TLS and inject secrets via your orchestrator/vault.
+services:
+  postgres:
+    ports: !reset []
+
+  api:
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--proxy-headers", "--no-server-header"]
+    volumes: !reset []
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      OPENAPI_ENABLED: "false"
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set for production}
