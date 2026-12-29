@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -22,6 +23,21 @@ def _get_database_url() -> str:
     override = config.attributes.get("database_url")
     if override:
         return str(override)
+    # Use dedicated migration role URL when configured so runtime DATABASE_URL stays NOBYPASSRLS.
+    mig_url = os.getenv("MIGRATION_DATABASE_URL", "").strip()
+    if not mig_url:
+        from pathlib import Path
+
+        env_file = Path(__file__).resolve().parents[1] / ".env"
+        if env_file.is_file():
+            for raw in env_file.read_text(encoding="utf-8").splitlines():
+                if raw.startswith("MIGRATION_DATABASE_URL="):
+                    mig_url = raw.split("=", 1)[1].strip()
+                    break
+    if mig_url:
+        if mig_url.startswith("postgresql://"):
+            return mig_url.replace("postgresql://", "postgresql+psycopg://", 1)
+        return mig_url
     return get_settings().sqlalchemy_database_url
 
 

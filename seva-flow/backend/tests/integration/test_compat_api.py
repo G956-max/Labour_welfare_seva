@@ -218,3 +218,149 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             ).status_code
             == 403
         )
+
+        # Regression checks: malformed JSON, non-dict payloads, bad money, duplicate user
+        assert (
+            tc.post(
+                "/api/sync",
+                content=b"{bad",
+                headers={**CSRF, "Content-Type": "application/json"},
+            ).status_code
+            == 400
+        )
+        assert (
+            tc.post(
+                "/api/sync",
+                json=["not", "a", "dict"],
+                headers=CSRF,
+            ).status_code
+            == 400
+        )
+        assert (
+            tc.post(
+                "/api/sync",
+                json={"upserts": ["bad"]},
+                headers=CSRF,
+            ).status_code
+            == 400
+        )
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "upserts": {
+                        "applications": [
+                            {
+                                "id": "app-bad-paid",
+                                "customerId": "c1",
+                                "service": "Test",
+                                "paid": "not-a-number",
+                                "handledBy": "Divya Emp",
+                                "createdAt": now_iso,
+                            },
+                            {
+                                "id": "app-nan-paid",
+                                "customerId": "c1",
+                                "service": "Test2",
+                                "paid": "NaN",
+                                "handledBy": "Divya Emp",
+                                "createdAt": now_iso,
+                            },
+                            {
+                                "id": "app-p1",
+                                "customerId": "c1",
+                                "service": "Decimal1",
+                                "paid": "0.10",
+                                "handledBy": "Divya Emp",
+                                "createdAt": now_iso,
+                            },
+                            {
+                                "id": "app-p2",
+                                "customerId": "c1",
+                                "service": "Decimal2",
+                                "paid": "0.20",
+                                "handledBy": "Divya Emp",
+                                "createdAt": now_iso,
+                            },
+                        ]
+                    }
+                },
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
+        lb2 = tc.get("/api/leaderboard").json()
+        assert lb2["topEmployee"]["income"] == 250.3
+
+        # Admin checks: duplicate username -> 409, bad restore counter -> 400
+        tc.post("/api/logout", json={}, headers=CSRF)
+        assert (
+            tc.post(
+                "/api/login",
+                json={"username": "admin", "password": "TestAdminPass!2026"},
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
+        dup_u = tc.post(
+            "/api/users",
+            json={
+                "name": "Dup User",
+                "aadhaar": "567890123456",
+                "username": "ravi.mgr",
+                "password": "mgrPassword2",
+                "role": "manager",
+            },
+            headers=CSRF,
+        )
+        assert dup_u.status_code == 409
+        bad_restore = tc.post(
+            "/api/restore",
+            json={"schema": 1, "customers": [], "counters": {"receipt": "oops"}},
+            headers=CSRF,
+        )
+        assert bad_restore.status_code == 400
+
+        # Bank Account + IFSC fallback QR (no upiId) + non-admin masking
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "docs": {
+                        "settings": {
+                            "centerName": "Labour Welfare Seva",
+                            "upiId": "",
+                            "bankName": "Test Bank",
+                            "bankAccountHolder": "TEST HOLDER",
+                            "bankAccountNo": "123456789012",
+                            "bankIfsc": "SBIN0000001",
+                            "services": [],
+                        }
+                    }
+                },
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
+        bank_qr = tc.get("/api/upi-qr?amount=350.50&note=R-00010")
+        assert bank_qr.status_code == 200
+        bj = bank_qr.json()
+        assert bj["mode"] == "bank"
+        assert "123456789012%40SBIN0000001.ifsc.npci" in bj["upiUrl"]
+        assert "am=350.50" in bj["upiUrl"]
+        assert "****9012" in bj["displayId"]
+        assert bj["qrDataUrl"].startswith("data:image/png;base64,")
+
+        # Employee receives masked account number on /api/data but can still generate QR
+        tc.post("/api/logout", json={}, headers=CSRF)
+        assert (
+            tc.post(
+                "/api/login",
+                json={"username": "divya.emp", "password": "empPassword1"},
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
+        emp_settings = tc.get("/api/data").json()["docs"]["settings"]
+        assert emp_settings["bankAccountNo"] == "****9012"
+        assert tc.get("/api/upi-qr?amount=100&note=EmpTest").status_code == 200

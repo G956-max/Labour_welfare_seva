@@ -9,11 +9,13 @@ import re
 import secrets
 import time
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import quote
 
 import qrcode
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -34,6 +36,23 @@ _RECEIPT_NUM_RE = re.compile(r"(\d+)\s*$")
 
 class ForbiddenCompatError(Exception):
     """Raised when a role attempts an unauthorized sync mutation."""
+
+
+class BadCompatPayloadError(Exception):
+    """Raised when a sync or restore request payload is malformed."""
+
+
+def _safe_money(raw: object) -> Decimal:
+    """Parse monetary inputs strictly as finite non-negative-safe Decimal (zero float drift)."""
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return Decimal("0.00")
+    try:
+        val = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError):
+        return Decimal("0.00")
+    if not val.is_finite():
+        return Decimal("0.00")
+    return val.quantize(Decimal("0.01"))
 
 
 def utc_now_iso() -> str:
@@ -77,12 +96,20 @@ def public_user(
     return data
 
 
+_BANK_ACC_RE = re.compile(r"^[0-9]{9,18}$")
+_IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
+
+
 def visible_record(role: str, coll: str, data: dict[str, Any] | None) -> dict[str, Any] | None:
     if role == "employee":
         if coll == "ledger":
             return None
         if coll == "links" and data is not None:
             return {**data, "password": "(hidden)" if data.get("password") else ""}
+    if role != "admin" and coll == "doc" and data is not None and data.get("bankAccountNo"):
+        acc = re.sub(r"\D", "", str(data.get("bankAccountNo") or ""))
+        masked = f"****{acc[-4:]}" if len(acc) >= 4 else "****"
+        return {**data, "bankAccountNo": masked}
     return data
 
 
@@ -95,27 +122,33 @@ def get_user_by_aadhaar(db: Session, aadhaar: str) -> User | None:
     return db.execute(select(User).where(User.aadhaar == aadhaar)).scalar_one_or_none()
 
 
-def ensure_standard_admin(db: Session, settings: Settings) -> None:
+def ensure_standard_admin(
+    db: Session, settings: Settings, *, only_if_missing: bool = False
+) -> None:
     """Create or repair the immutable standard Admin account when ADMIN_PASSWORD is configured."""
     if not settings.admin_password:
         return
     existing = get_user_by_username(db, settings.admin_username)
     if existing is None:
-        db.add(
-            User(
-                id="u-admin-std",
-                username=settings.admin_username,
-                name=settings.admin_name,
-                role="admin",
-                pass_hash=hash_password(settings.admin_password),
-                active=1,
-                created_by=None,
-                created_at=utc_now_iso(),
-            )
-        )
-        db.commit()
+        try:
+            with db.begin_nested():
+                db.add(
+                    User(
+                        id="u-admin-std",
+                        username=settings.admin_username,
+                        name=settings.admin_name,
+                        role="admin",
+                        pass_hash=hash_password(settings.admin_password),
+                        active=1,
+                        created_by=None,
+                        created_at=utc_now_iso(),
+                    )
+                )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
         return
-    if existing.role != "admin":
+    if only_if_missing or existing.role != "admin":
         return
     changed = False
     if not existing.active:
@@ -203,19 +236,29 @@ def clear_fail(db: Session, key: str) -> None:
         db.commit()
 
 
-# ---------- counters ----------
+# ---------- counters (row-locked for concurrent safety on PostgreSQL) ----------
+def _lock_counter(db: Session, key: str) -> MetaEntry | None:
+    stmt = select(MetaEntry).where(MetaEntry.key == key).with_for_update()
+    return db.execute(stmt).scalar_one_or_none()
+
+
 def get_counter(db: Session, key: str) -> int:
     entry = db.get(MetaEntry, key)
     return int(entry.value) if entry is not None else 0
 
 
 def incr_counter(db: Session, key: str) -> int:
-    entry = db.get(MetaEntry, key)
+    entry = _lock_counter(db, key)
     if entry is None:
-        entry = MetaEntry(key=key, value="1")
-        db.add(entry)
-        db.flush()
-        return 1
+        try:
+            with db.begin_nested():
+                db.add(MetaEntry(key=key, value="1"))
+                db.flush()
+            return 1
+        except IntegrityError:
+            entry = _lock_counter(db, key)
+            if entry is None:
+                raise
     next_val = int(entry.value) + 1
     entry.value = str(next_val)
     db.flush()
@@ -223,20 +266,35 @@ def incr_counter(db: Session, key: str) -> int:
 
 
 def raise_counter(db: Session, key: str, target: int) -> None:
-    entry = db.get(MetaEntry, key)
+    entry = _lock_counter(db, key)
     if entry is None:
-        db.add(MetaEntry(key=key, value=str(target)))
-    elif int(entry.value) < target:
+        try:
+            with db.begin_nested():
+                db.add(MetaEntry(key=key, value=str(target)))
+                db.flush()
+            return
+        except IntegrityError:
+            entry = _lock_counter(db, key)
+            if entry is None:
+                raise
+    if int(entry.value) < target:
         entry.value = str(target)
     db.flush()
 
 
 def set_counter(db: Session, key: str, value: int) -> None:
-    entry = db.get(MetaEntry, key)
+    entry = _lock_counter(db, key)
     if entry is None:
-        db.add(MetaEntry(key=key, value=str(value)))
-    else:
-        entry.value = str(value)
+        try:
+            with db.begin_nested():
+                db.add(MetaEntry(key=key, value=str(value)))
+                db.flush()
+            return
+        except IntegrityError:
+            entry = _lock_counter(db, key)
+            if entry is None:
+                raise
+    entry.value = str(value)
     db.flush()
 
 
@@ -362,7 +420,17 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
     ts = utc_now_iso()
     items: list[tuple[str, str, dict[str, Any] | None, bool, bool]] = []
 
-    for coll, recs in (body.get("upserts") or {}).items():
+    raw_upserts = body.get("upserts")
+    raw_deletes = body.get("deletes")
+    raw_docs = body.get("docs")
+    if raw_upserts is not None and not isinstance(raw_upserts, dict):
+        raise BadCompatPayloadError("upserts must be an object.")
+    if raw_deletes is not None and not isinstance(raw_deletes, dict):
+        raise BadCompatPayloadError("deletes must be an object.")
+    if raw_docs is not None and not isinstance(raw_docs, dict):
+        raise BadCompatPayloadError("docs must be an object.")
+
+    for coll, recs in (raw_upserts or {}).items():
         if coll not in COLLS or not isinstance(recs, list):
             raise ForbiddenCompatError(f"Unknown collection {coll}")
         for rec in recs:
@@ -374,7 +442,7 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
                 raise ForbiddenCompatError("Bad record")
             items.append((coll, rec["id"], rec, False, False))
 
-    for coll, ids in (body.get("deletes") or {}).items():
+    for coll, ids in (raw_deletes or {}).items():
         if coll not in COLLS or not isinstance(ids, list):
             raise ForbiddenCompatError(f"Unknown collection {coll}")
         if ids and user.role == "employee":
@@ -382,7 +450,7 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
         for rid in ids:
             items.append((coll, str(rid)[:64], None, True, False))
 
-    for key, val in (body.get("docs") or {}).items():
+    for key, val in (raw_docs or {}).items():
         if key not in DOCS:
             raise ForbiddenCompatError(f"Unknown doc {key}")
         if key == "settings" and user.role != "admin":
@@ -451,33 +519,81 @@ def generate_upi_qr(
     note: str,
     upi_id_override: str | None = None,
     payee_override: str | None = None,
+    bank_acc_override: str | None = None,
+    bank_ifsc_override: str | None = None,
     preview: bool = False,
     actor_role: str = "",
 ) -> tuple[int, dict[str, Any]]:
-    try:
-        amt = float(amount_raw or 0)
-    except ValueError:
-        amt = 0
-    if not (0 < amt <= 1_000_000):
+    amt = _safe_money(amount_raw)
+    if not (Decimal("0.00") < amt <= Decimal("1000000.00")):
         return 400, {"error": "Enter a valid amount (1 - 10,00,000).", "code": "BAD_AMOUNT"}
 
     settings_doc = get_settings_doc(db)
     allow_override = preview and actor_role == "admin"
-    pa = str(
+    upi_id = str(
         upi_id_override
         if (allow_override and upi_id_override is not None)
         else (settings_doc.get("upiId") or "")
     ).strip()
-    if not pa:
-        return 400, {"error": "UPI ID is not configured in Settings.", "code": "UPI_NOT_CONFIGURED"}
-    if not validate_upi_id(pa):
-        return 400, {"error": "Invalid UPI ID format (e.g., name@okaxis).", "code": "BAD_UPI_ID"}
+    bank_acc = re.sub(
+        r"\D",
+        "",
+        str(
+            bank_acc_override
+            if (allow_override and bank_acc_override is not None)
+            else (settings_doc.get("bankAccountNo") or "")
+        ),
+    )
+    bank_ifsc = (
+        str(
+            bank_ifsc_override
+            if (allow_override and bank_ifsc_override is not None)
+            else (settings_doc.get("bankIfsc") or "")
+        )
+        .strip()
+        .upper()
+    )
+    bank_name = str(settings_doc.get("bankName") or "Bank").strip()[:50]
+
+    mode = "upi"
+    warning = ""
+    if upi_id:
+        if not validate_upi_id(upi_id):
+            return 400, {
+                "error": "Invalid UPI ID format (e.g., name@okaxis).",
+                "code": "BAD_UPI_ID",
+            }
+        pa = upi_id
+        display_id = upi_id
+    elif bank_acc and bank_ifsc:
+        if not _BANK_ACC_RE.match(bank_acc):
+            return 400, {"error": "Invalid Bank Account Number (9-18 digits).", "code": "BAD_BANK"}
+        if not _IFSC_RE.match(bank_ifsc):
+            return 400, {
+                "error": "Invalid IFSC Code format (e.g., UBIN0576077).",
+                "code": "BAD_IFSC",
+            }
+        mode = "bank"
+        pa = f"{bank_acc}@{bank_ifsc}.ifsc.npci"
+        display_id = f"{bank_name} · ****{bank_acc[-4:]} · {bank_ifsc}"
+        warning = (
+            "Direct Bank QR (GPay / BHIM-ல் scan ஆகும்). "
+            "PhonePe / Paytm compatibility-க்கு Settings-ல் UPI ID சேர்க்கவும்."
+        )
+    else:
+        return 400, {
+            "error": "UPI ID or Bank Account + IFSC is not configured in Settings.",
+            "code": "UPI_NOT_CONFIGURED",
+        }
 
     pn = str(
         payee_override
         if (allow_override and payee_override is not None)
         else (
-            settings_doc.get("upiName") or settings_doc.get("centerName") or "Labour Welfare Seva"
+            settings_doc.get("upiName")
+            or settings_doc.get("bankAccountHolder")
+            or settings_doc.get("centerName")
+            or "Labour Welfare Seva"
         )
     ).strip()[:50]
     tn = re.sub(r"[^\w\s-]", "", note or "").strip()[:40]
@@ -493,14 +609,19 @@ def generate_upi_qr(
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-    return 200, {
+    payload: dict[str, Any] = {
+        "mode": mode,
         "upiUrl": upi_url,
         "qrDataUrl": data_url,
-        "upiId": pa,
+        "upiId": display_id,
+        "displayId": display_id,
         "payeeName": pn,
         "amount": float(am_str),
         "note": tn,
     }
+    if warning:
+        payload["warning"] = warning
+    return 200, payload
 
 
 # ---------- weekly leaderboard ----------
@@ -543,7 +664,7 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
             "managerId": u.created_by,
             "managerName": names_by_id.get(u.created_by) if u.created_by else None,
             "forms": 0,
-            "income": 0.0,
+            "income": Decimal("0.00"),
         }
 
     app_rows = db.execute(
@@ -572,13 +693,13 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
                 "managerId": None,
                 "managerName": None,
                 "forms": 0,
-                "income": 0.0,
+                "income": Decimal("0.00"),
             }
         entry = by_name[key]
         entry["forms"] += 1
         paid = app_data.get("paid")
         fee = app_data.get("fee")
-        entry["income"] += float(paid) if (paid is not None and paid != "") else float(fee or 0)
+        entry["income"] += _safe_money(paid if (paid is not None and paid != "") else fee)
 
     all_stats = list(by_name.values())
     employees = sorted(
@@ -599,7 +720,7 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
     for u in users:
         if u.role != "manager":
             continue
-        own = by_name.get((u.name or "").strip().lower(), {"forms": 0, "income": 0.0})
+        own = by_name.get((u.name or "").strip().lower(), {"forms": 0, "income": Decimal("0.00")})
         team_map[u.id] = {
             "managerId": u.id,
             "managerName": u.name,
@@ -609,7 +730,7 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
             "ownForms": own["forms"],
             "ownIncome": own["income"],
             "empForms": 0,
-            "empIncome": 0.0,
+            "empIncome": Decimal("0.00"),
             "teamForms": own["forms"],
             "teamIncome": own["income"],
             "members": [],
@@ -639,7 +760,7 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
     teams = list(team_map.values())
     if direct_members:
         emp_forms = sum(m["forms"] for m in direct_members)
-        emp_income = sum(m["income"] for m in direct_members)
+        emp_income = sum((m["income"] for m in direct_members), Decimal("0.00"))
         teams.append(
             {
                 "managerId": "direct-admin",
@@ -648,7 +769,7 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
                 "photo": None,
                 "isDirectAdmin": True,
                 "ownForms": 0,
-                "ownIncome": 0.0,
+                "ownIncome": Decimal("0.00"),
                 "empForms": emp_forms,
                 "empIncome": emp_income,
                 "teamForms": emp_forms,
@@ -663,11 +784,24 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
     for idx, team in enumerate(teams, start=1):
         team["rank"] = idx
 
+    def _to_json_money(val: Decimal) -> float:
+        return float(val.quantize(Decimal("0.01")))
+
+    total_income = sum((s["income"] for s in all_stats), Decimal("0.00"))
+    for s in all_stats:
+        s["income"] = _to_json_money(s["income"])
+    for team in teams:
+        team["ownIncome"] = _to_json_money(team["ownIncome"])
+        team["empIncome"] = _to_json_money(team["empIncome"])
+        team["teamIncome"] = _to_json_money(team["teamIncome"])
+        for m in team["members"]:
+            m["income"] = _to_json_money(m["income"])
+
     return {
         "weekStart": start,
         "weekEnd": end,
         "totalForms": sum(s["forms"] for s in all_stats),
-        "totalIncome": sum(s["income"] for s in all_stats),
+        "totalIncome": _to_json_money(total_income),
         "topEmployee": next((e for e in employees if e["income"] > 0 or e["forms"] > 0), None),
         "topTeam": next((t for t in teams if t["teamIncome"] > 0 or t["teamForms"] > 0), None),
         "employees": employees,
@@ -706,7 +840,13 @@ def restore_backup_payload(db: Session, body: dict[str, Any], actor_name: str) -
     if body.get("dismissed"):
         rows.append(("doc", "dismissed", body["dismissed"]))
 
-    counter_val = int((body.get("counters") or {}).get("receipt") or 0)
+    raw_counter = (
+        body.get("counters", {}).get("receipt") if isinstance(body.get("counters"), dict) else 0
+    )
+    try:
+        counter_val = max(0, int(raw_counter or 0))
+    except (TypeError, ValueError) as exc:
+        raise BadCompatPayloadError("Invalid receipt counter in backup file.") from exc
     max_app_receipt = max(
         (
             receipt_num(a.get("receiptNo"))

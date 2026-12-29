@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Generator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any
 
 from sqlalchemy import Engine, create_engine, event, text
@@ -81,14 +81,38 @@ class DatabaseManager:
             # so PostgreSQL RLS tenant context can never leak between pooled requests.
             @event.listens_for(self._engine, "checkin")
             def _reset_tenant_gucs(dbapi_conn: Any, _conn_record: Any) -> None:
-                try:
-                    cur = dbapi_conn.cursor()
-                    cur.execute("RESET app.current_tenant_id")
-                    cur.execute("RESET app.current_user_id")
-                    cur.execute("RESET app.is_platform_admin")
-                    cur.close()
-                except Exception:
+                if dbapi_conn is None or getattr(dbapi_conn, "closed", False):
                     return
+                cur = None
+                try:
+                    # Skip unnecessary rollback when connection is already IDLE (pq status 0),
+                    # and batch all three RESET statements into a single WAN round-trip.
+                    tx_status = getattr(
+                        getattr(dbapi_conn, "info", None), "transaction_status", None
+                    )
+                    is_autocommit = bool(getattr(dbapi_conn, "autocommit", False))
+                    if not is_autocommit and tx_status not in (None, 0):
+                        dbapi_conn.rollback()
+                    cur = dbapi_conn.cursor()
+                    cur.execute(
+                        "RESET app.current_tenant_id; "
+                        "RESET app.current_user_id; "
+                        "RESET app.is_platform_admin"
+                    )
+                    if not is_autocommit:
+                        dbapi_conn.commit()
+                except Exception as exc:
+                    logger.debug(
+                        "Failed to reset tenant GUCs on pool checkin",
+                        extra={"error_type": type(exc).__name__},
+                    )
+                    with suppress(Exception):
+                        if not getattr(dbapi_conn, "autocommit", False):
+                            dbapi_conn.rollback()
+                finally:
+                    if cur is not None:
+                        with suppress(Exception):
+                            cur.close()
 
         self._session_factory = sessionmaker(
             bind=self._engine,

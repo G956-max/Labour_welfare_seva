@@ -46,7 +46,7 @@ REVOKE UPDATE, DELETE, TRUNCATE ON TABLE subscription_history FROM sevaflow_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE platform_audit_logs FROM sevaflow_app;
 
 -- 5. Never allow runtime app role to drop or truncate tables or alter alembic_version.
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE alembic_version FROM sevaflow_app;
+REVOKE ALL ON TABLE alembic_version FROM sevaflow_app;
 
 -- Verification query (must return rolsuper=false, rolbypassrls=false):
 SELECT rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole

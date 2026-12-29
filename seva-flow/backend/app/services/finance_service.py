@@ -87,6 +87,9 @@ def record_financial_audit(
     )
 
 
+_SQLITE_RCP_LOCK = threading.Lock()
+
+
 def next_receipt_number(db: Session, *, tenant_id: str, year: int | None = None) -> str:
     """Concurrency-safe per-tenant yearly receipt number sequence (never COUNT(*)+1)."""
     yr = year or _utcnow().year
@@ -107,36 +110,39 @@ def next_receipt_number(db: Session, *, tenant_id: str, year: int | None = None)
         ).scalar_one()
         return f"{prefix}-{yr}-{int(seq):06d}"
 
-    for attempt in range(25):
-        try:
-            row = db.execute(
-                select(ReceiptNumberSequence).where(
-                    ReceiptNumberSequence.tenant_id == tenant_id,
-                    ReceiptNumberSequence.year == yr,
-                )
-            ).scalar_one_or_none()
-            if row is None:
-                db.execute(
-                    text(
-                        "INSERT INTO receipt_number_sequences "
-                        "(tenant_id, year, prefix, last_number) VALUES (:tid, :yr, :pfx, 1)"
-                    ),
-                    {"tid": tenant_id, "yr": yr, "pfx": prefix},
-                )
-                return f"{prefix}-{yr}-{1:06d}"
-            val = db.execute(
-                text(
-                    "UPDATE receipt_number_sequences SET last_number = last_number + 1 "
-                    "WHERE tenant_id = :tid AND year = :yr RETURNING last_number"
-                ),
-                {"tid": tenant_id, "yr": yr},
-            ).scalar_one()
-            return f"{prefix}-{yr}-{int(val):06d}"
-        except (IntegrityError, OperationalError):
-            db.rollback()
-            if attempt == 24:
-                raise
-            time.sleep(0.01 * (attempt + 1))
+    # SQLite fallback: serialize local test-thread access without rolling back outer transactions.
+    with _SQLITE_RCP_LOCK:
+        for attempt in range(25):
+            try:
+                with db.begin_nested():
+                    row = db.execute(
+                        select(ReceiptNumberSequence).where(
+                            ReceiptNumberSequence.tenant_id == tenant_id,
+                            ReceiptNumberSequence.year == yr,
+                        )
+                    ).scalar_one_or_none()
+                    if row is None:
+                        db.execute(
+                            text(
+                                "INSERT INTO receipt_number_sequences "
+                                "(tenant_id, year, prefix, last_number) "
+                                "VALUES (:tid, :yr, :pfx, 1)"
+                            ),
+                            {"tid": tenant_id, "yr": yr, "pfx": prefix},
+                        )
+                        return f"{prefix}-{yr}-{1:06d}"
+                    val = db.execute(
+                        text(
+                            "UPDATE receipt_number_sequences SET last_number = last_number + 1 "
+                            "WHERE tenant_id = :tid AND year = :yr RETURNING last_number"
+                        ),
+                        {"tid": tenant_id, "yr": yr},
+                    ).scalar_one()
+                    return f"{prefix}-{yr}-{int(val):06d}"
+            except (IntegrityError, OperationalError):
+                if attempt == 24:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
     raise RuntimeError("Failed to allocate receipt number.")
 
 

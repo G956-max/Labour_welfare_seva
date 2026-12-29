@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -62,6 +63,17 @@ def _client_ip(request: Request) -> str:
     )
 
 
+async def _parse_json_dict(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    """Parse request body as a JSON object, returning clean 400 on malformed or non-dict input."""
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        return None, _err(400, "Invalid JSON request body.")
+    if not isinstance(body, dict):
+        return None, _err(400, "Request body must be a JSON object.")
+    return body, None
+
+
 def _check_csrf(request: Request) -> JSONResponse | None:
     if request.method != "GET" and request.headers.get("x-requested-with") != "maiyam":
         return _err(403, "Bad request")
@@ -111,7 +123,7 @@ def _set_session_cookie(
 @router.get("/setup-status")
 def setup_status(request: Request, db: Session = Depends(get_db)) -> JSONResponse:
     settings: Settings = request.app.state.settings
-    svc.ensure_standard_admin(db, settings)
+    svc.ensure_standard_admin(db, settings, only_if_missing=True)
     dialect = db.bind.dialect.name if db.bind is not None else "unknown"
     return _ok({"needsSetup": False, "needsCode": False, "db": dialect})
 
@@ -130,9 +142,11 @@ async def login(request: Request, db: Session = Depends(get_db)) -> JSONResponse
     if csrf is not None:
         return csrf
     settings: Settings = request.app.state.settings
-    svc.ensure_standard_admin(db, settings)
+    svc.ensure_standard_admin(db, settings, only_if_missing=True)
 
-    body = await request.json()
+    body, body_err = await _parse_json_dict(request)
+    if body_err is not None or body is None:
+        return body_err or _err(400, "Invalid JSON request body.")
     username = body.get("username")
     password = body.get("password")
     if not isinstance(username, str) or not isinstance(password, str):
@@ -210,7 +224,9 @@ async def change_my_password(request: Request, db: Session = Depends(get_db)) ->
     if is_standard_admin(user.role, user.username, settings):
         return _err(403, "Admin password is fixed and cannot be changed.")
 
-    body = await request.json()
+    body, body_err = await _parse_json_dict(request)
+    if body_err is not None or body is None:
+        return body_err or _err(400, "Invalid JSON request body.")
     current = str(body.get("current") or "")
     nxt = body.get("next")
     if not verify_password(current, user.pass_hash):
@@ -321,7 +337,9 @@ async def create_user(request: Request, db: Session = Depends(get_db)) -> JSONRe
     if denied is not None:
         return denied
 
-    body = await request.json()
+    body, body_err = await _parse_json_dict(request)
+    if body_err is not None or body is None:
+        return body_err or _err(400, "Invalid JSON request body.")
     role = body.get("role")
     if not isinstance(role, str) or not can_manage(user.role, role):
         msg = (
@@ -374,7 +392,11 @@ async def create_user(request: Request, db: Session = Depends(get_db)) -> JSONRe
         created_at=svc.utc_now_iso(),
     )
     db.add(new_user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return _err(409, "Username or Aadhaar already exists.")
     return _ok({"user": svc.public_user(new_user)})
 
 
@@ -398,7 +420,9 @@ async def update_user(
     if not can_manage(user.role, target.role):
         return _err(403, "You are not permitted to modify this user.")
 
-    body = await request.json()
+    body, body_err = await _parse_json_dict(request)
+    if body_err is not None or body is None:
+        return body_err or _err(400, "Invalid JSON request body.")
     if "name" in body:
         nm = str(body.get("name") or "").strip()
         if not nm:
@@ -449,7 +473,11 @@ async def update_user(
             kill = True
     if kill:
         svc.kill_user_sessions(db, target.id)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return _err(409, "Username or Aadhaar already exists.")
     return _ok({"user": svc.public_user(target)})
 
 
@@ -479,9 +507,14 @@ async def sync(request: Request, db: Session = Depends(get_db)) -> JSONResponse:
     user, err = _require_user(request, db)
     if err is not None or user is None:
         return err or _err(401, "Login required")
-    body = await request.json()
+    body, body_err = await _parse_json_dict(request)
+    if body_err is not None or body is None:
+        return body_err or _err(400, "Invalid JSON request body.")
     try:
-        version = svc.sync_changes(db, user, body if isinstance(body, dict) else {})
+        version = svc.sync_changes(db, user, body)
+    except svc.BadCompatPayloadError as exc:
+        db.rollback()
+        return _err(400, str(exc))
     except svc.ForbiddenCompatError as exc:
         db.rollback()
         return _err(403, str(exc))
@@ -493,8 +526,10 @@ async def next_receipt(request: Request, db: Session = Depends(get_db)) -> JSONR
     user, err = _require_user(request, db)
     if err is not None or user is None:
         return err or _err(401, "Login required")
-    body = await request.json()
-    prefix = re.sub(r"[^\w-]", "", str((body or {}).get("prefix") or "R"))[:8] or "R"
+    body, body_err = await _parse_json_dict(request)
+    if body_err is not None or body is None:
+        return body_err or _err(400, "Invalid JSON request body.")
+    prefix = re.sub(r"[^\w-]", "", str(body.get("prefix") or "R"))[:8] or "R"
     num = svc.incr_counter(db, "receipt")
     db.commit()
     return _ok({"receiptNo": f"{prefix}-{num:05d}"})
@@ -511,6 +546,8 @@ def upi_qr(request: Request, db: Session = Depends(get_db)) -> JSONResponse:
         note=request.query_params.get("note", ""),
         upi_id_override=request.query_params.get("upiId"),
         payee_override=request.query_params.get("payee"),
+        bank_acc_override=request.query_params.get("bankAccountNo"),
+        bank_ifsc_override=request.query_params.get("bankIfsc"),
         preview=request.query_params.get("preview") == "1",
         actor_role=user.role,
     )
@@ -529,9 +566,11 @@ async def secret_encrypt(request: Request, db: Session = Depends(get_db)) -> JSO
     if denied is not None:
         return denied
     settings: Settings = request.app.state.settings
-    body = await request.json()
+    body, body_err = await _parse_json_dict(request)
+    if body_err is not None or body is None:
+        return body_err or _err(400, "Invalid JSON request body.")
     try:
-        blob = encrypt_secret(str((body or {}).get("text") or ""), settings)
+        blob = encrypt_secret(str(body.get("text") or ""), settings)
     except RuntimeError:
         return _err(500, "SECRET_KEY is not configured on the server.", code="SECRET_KEY_MISSING")
     return _ok({"blob": blob})
@@ -546,9 +585,11 @@ async def secret_decrypt(request: Request, db: Session = Depends(get_db)) -> JSO
     if denied is not None:
         return denied
     settings: Settings = request.app.state.settings
-    body = await request.json()
+    body, body_err = await _parse_json_dict(request)
+    if body_err is not None or body is None:
+        return body_err or _err(400, "Invalid JSON request body.")
     try:
-        text = decrypt_secret(str((body or {}).get("blob") or ""), settings)
+        text = decrypt_secret(str(body.get("blob") or ""), settings)
     except RuntimeError:
         return _err(500, "SECRET_KEY is not configured on the server.", code="SECRET_KEY_MISSING")
     return _ok({"text": text})
@@ -583,11 +624,13 @@ async def restore(request: Request, db: Session = Depends(get_db)) -> JSONRespon
     denied = _require_role(user, "admin")
     if denied is not None:
         return denied
-    body = await request.json()
-    if (
-        not isinstance(body, dict)
-        or not body.get("schema")
-        or not isinstance(body.get("customers"), list)
-    ):
+    body, body_err = await _parse_json_dict(request)
+    if body_err is not None or body is None:
+        return body_err or _err(400, "Invalid JSON request body.")
+    if not body.get("schema") or not isinstance(body.get("customers"), list):
         return _err(400, "Invalid Labour Welfare Seva backup file.")
-    return _ok(svc.restore_backup_payload(db, body, user.name))
+    try:
+        return _ok(svc.restore_backup_payload(db, body, user.name))
+    except svc.BadCompatPayloadError as exc:
+        db.rollback()
+        return _err(400, str(exc))

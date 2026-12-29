@@ -43,7 +43,6 @@ class AuthUser(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             name="ck_auth_users_status",
         ),
         Index("ix_auth_users_email_lower", func.lower("email"), unique=True),
-        Index("ix_auth_users_phone", "phone", unique=True),
     )
 
     full_name: Mapped[str] = mapped_column(String(160), nullable=False)

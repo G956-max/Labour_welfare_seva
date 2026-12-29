@@ -132,7 +132,7 @@ def test_alembic_migrations_upgrade_downgrade_cycle(isolated_db_url: str) -> Non
             perm_count = conn.execute(text("SELECT count(*) FROM permissions")).scalar_one()
             user_count = conn.execute(text("SELECT count(*) FROM auth_users")).scalar_one()
             centre_count = conn.execute(text("SELECT count(*) FROM centres")).scalar_one()
-        assert rev == "0011_saas_billing"
+        assert rev == "0012_drop_dup_phone_index"
         assert EXPECTED_TABLES.issubset(set(inspect(engine).get_table_names()))
         assert role_count == 5
         assert perm_count == 6
@@ -146,6 +146,6 @@ def test_alembic_migrations_upgrade_downgrade_cycle(isolated_db_url: str) -> Non
         command.upgrade(alembic_cfg, "head")
         with engine.connect() as conn:
             rev_after = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-        assert rev_after == "0011_saas_billing"
+        assert rev_after == "0012_drop_dup_phone_index"
     finally:
         engine.dispose()
