@@ -282,6 +282,50 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             ).status_code
             == 400
         )
+        # Reject fractional (paise) and NaN amounts when creating a new application
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "upserts": {
+                        "applications": [
+                            {
+                                "id": "app-paise-bad",
+                                "customerId": "c1",
+                                "service": "Test",
+                                "fee": 100.50,
+                                "paid": 100.50,
+                                "handledBy": "Divya Emp",
+                                "createdAt": now_iso,
+                            }
+                        ]
+                    }
+                },
+                headers=CSRF,
+            ).status_code
+            == 400
+        )
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "upserts": {
+                        "applications": [
+                            {
+                                "id": "app-nan-paid",
+                                "customerId": "c1",
+                                "service": "Test2",
+                                "paid": "NaN",
+                                "handledBy": "Divya Emp",
+                                "createdAt": now_iso,
+                            }
+                        ]
+                    }
+                },
+                headers=CSRF,
+            ).status_code
+            == 400
+        )
         assert (
             tc.post(
                 "/api/sync",
@@ -297,26 +341,18 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
                                 "createdAt": now_iso,
                             },
                             {
-                                "id": "app-nan-paid",
-                                "customerId": "c1",
-                                "service": "Test2",
-                                "paid": "NaN",
-                                "handledBy": "Divya Emp",
-                                "createdAt": now_iso,
-                            },
-                            {
                                 "id": "app-p1",
                                 "customerId": "c1",
-                                "service": "Decimal1",
-                                "paid": "0.10",
+                                "service": "Whole1",
+                                "paid": "10",
                                 "handledBy": "Divya Emp",
                                 "createdAt": now_iso,
                             },
                             {
                                 "id": "app-p2",
                                 "customerId": "c1",
-                                "service": "Decimal2",
-                                "paid": "0.20",
+                                "service": "Whole2",
+                                "paid": "20",
                                 "handledBy": "Divya Emp",
                                 "createdAt": now_iso,
                             },
@@ -328,7 +364,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             == 200
         )
         lb2 = tc.get("/api/leaderboard").json()
-        assert lb2["topEmployee"]["income"] == 250.3
+        assert lb2["topEmployee"]["income"] == 280.0
 
         # Admin checks: duplicate username -> 409, bad restore counter -> 400
         tc.post("/api/logout", json={}, headers=CSRF)

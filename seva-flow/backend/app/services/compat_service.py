@@ -470,6 +470,25 @@ def _validate_new_customer(rec: dict[str, Any]) -> None:
         raise BadCompatPayloadError("Card Expiry must be on or after Card Reg Date.")
 
 
+def _validate_whole_rupee_amount(raw: object, label: str) -> None:
+    """Reject fractional (paise) or negative amounts when creating an application."""
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return
+    try:
+        val = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError):
+        return
+    if not val.is_finite() or val < 0:
+        raise BadCompatPayloadError(f"{label} must be a non-negative whole rupee amount.")
+    if val != val.to_integral_value():
+        raise BadCompatPayloadError(f"{label} must be in whole rupees only (no paise).")
+
+
+def _validate_new_application(rec: dict[str, Any]) -> None:
+    _validate_whole_rupee_amount(rec.get("fee"), "Amount")
+    _validate_whole_rupee_amount(rec.get("paid"), "Paid amount")
+
+
 def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
     ts = utc_now_iso()
     items: list[tuple[str, str, dict[str, Any] | None, bool, bool]] = []
@@ -522,6 +541,8 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
         if not is_del and not is_doc and rec is not None:
             if coll == "customers" and old_data is None:
                 _validate_new_customer(rec)
+            if coll == "applications" and old_data is None:
+                _validate_new_application(rec)
             if user.role == "employee":
                 if coll == "links":
                     raise ForbiddenCompatError("Employees cannot modify links.")
