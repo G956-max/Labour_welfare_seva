@@ -95,6 +95,26 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
         )
         assert mgr_res.status_code == 200
 
+        # Incomplete new customer must be rejected with 400
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "upserts": {
+                        "customers": [
+                            {
+                                "id": "c-incomplete",
+                                "name": "Incomplete",
+                                "mobile": "9999999999",
+                            }
+                        ]
+                    }
+                },
+                headers=CSRF,
+            ).status_code
+            == 400
+        )
+
         # Configure UPI ID & generate dynamic QR
         assert (
             tc.post(
@@ -106,7 +126,25 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
                                 "id": "c1",
                                 "name": "Senthil",
                                 "mobile": "9999999999",
+                                "altMobile": "9888888888",
+                                "gender": "M",
+                                "dob": "1990-05-10",
                                 "aadhaar": "345678901234",
+                                "occupation": "Mason",
+                                "guardian": "Murugan",
+                                "address": "12 Main Road",
+                                "district": "Tiruppur",
+                                "taluk": "Avinashi",
+                                "village": "Kunnathur",
+                                "pincode": "638103",
+                                "rationNo": "TN-RC-001",
+                                "cardNo": "NW-2026-001",
+                                "cardRegDate": "2024-01-01",
+                                "cardExpiry": "2029-01-01",
+                                "bankName": "State Bank of India",
+                                "bankBranch": "Avinashi",
+                                "accNo": "123456789012",
+                                "ifsc": "SBIN0000001",
                             }
                         ]
                     },

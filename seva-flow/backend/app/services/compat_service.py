@@ -416,6 +416,60 @@ def get_changes_since(db: Session, role: str, since_version: int) -> dict[str, A
     return {"version": version, "records": records}
 
 
+_REQUIRED_CUSTOMER_FIELDS = (
+    ("name", "Name"),
+    ("mobile", "Mobile"),
+    ("altMobile", "Alt Mobile"),
+    ("gender", "Gender"),
+    ("dob", "DOB"),
+    ("aadhaar", "Aadhaar"),
+    ("occupation", "Occupation"),
+    ("guardian", "Guardian"),
+    ("address", "Address"),
+    ("district", "District"),
+    ("taluk", "Taluk"),
+    ("village", "Village"),
+    ("pincode", "Pincode"),
+    ("rationNo", "Ration Card"),
+    ("cardNo", "Card / Reg No"),
+    ("cardRegDate", "Card Reg Date"),
+    ("cardExpiry", "Card Expiry"),
+    ("bankName", "Bank Name"),
+    ("bankBranch", "Bank Branch"),
+    ("accNo", "Account No"),
+    ("ifsc", "IFSC"),
+)
+
+
+def _validate_new_customer(rec: dict[str, Any]) -> None:
+    """Enforce that all customer profile fields are provided and formatted when creating."""
+    for key, label in _REQUIRED_CUSTOMER_FIELDS:
+        if not str(rec.get(key) or "").strip():
+            raise BadCompatPayloadError(f"{label} is required for a new customer.")
+    mobile = re.sub(r"\D", "", str(rec.get("mobile") or ""))
+    alt_mobile = re.sub(r"\D", "", str(rec.get("altMobile") or ""))
+    aadhaar = re.sub(r"\D", "", str(rec.get("aadhaar") or ""))
+    pincode = re.sub(r"\D", "", str(rec.get("pincode") or ""))
+    acc_no = re.sub(r"\D", "", str(rec.get("accNo") or ""))
+    ifsc = str(rec.get("ifsc") or "").strip().upper()
+    if not re.fullmatch(r"\d{10}", mobile):
+        raise BadCompatPayloadError("Mobile must be 10 digits.")
+    if not re.fullmatch(r"\d{10}", alt_mobile):
+        raise BadCompatPayloadError("Alt Mobile must be 10 digits.")
+    if rec.get("gender") not in {"M", "F", "T"}:
+        raise BadCompatPayloadError("Gender must be M, F, or T.")
+    if not re.fullmatch(r"\d{12}", aadhaar):
+        raise BadCompatPayloadError("Aadhaar must be 12 digits.")
+    if not re.fullmatch(r"\d{6}", pincode):
+        raise BadCompatPayloadError("Pincode must be 6 digits.")
+    if not _BANK_ACC_RE.match(acc_no):
+        raise BadCompatPayloadError("Account No must be 9-18 digits.")
+    if not _IFSC_RE.match(ifsc):
+        raise BadCompatPayloadError("Invalid IFSC code format.")
+    if str(rec.get("cardExpiry")) < str(rec.get("cardRegDate")):
+        raise BadCompatPayloadError("Card Expiry must be on or after Card Reg Date.")
+
+
 def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
     ts = utc_now_iso()
     items: list[tuple[str, str, dict[str, Any] | None, bool, bool]] = []
@@ -466,6 +520,8 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
         )
 
         if not is_del and not is_doc and rec is not None:
+            if coll == "customers" and old_data is None:
+                _validate_new_customer(rec)
             if user.role == "employee":
                 if coll == "links":
                     raise ForbiddenCompatError("Employees cannot modify links.")
