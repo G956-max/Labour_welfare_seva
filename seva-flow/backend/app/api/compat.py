@@ -282,7 +282,7 @@ def lookup_aadhaar(request: Request, db: Session = Depends(get_db)) -> JSONRespo
         return _err(400, a_err)
     checksum_ok = verhoeff_valid(aadhaar)
     dup = svc.get_user_by_aadhaar(db, aadhaar)
-    match = svc.lookup_customer_by_aadhaar(db, aadhaar)
+    match = svc.lookup_customer_by_aadhaar(db, aadhaar, actor_role=user.role, actor_id=user.id)
     dup_info = (
         {"id": dup.id, "name": dup.name, "username": dup.username, "role": dup.role}
         if dup
@@ -487,7 +487,7 @@ def data_snapshot(request: Request, db: Session = Depends(get_db)) -> JSONRespon
     user, err = _require_user(request, db)
     if err is not None or user is None:
         return err or _err(401, "Login required")
-    return _ok(svc.get_all_data(db, user.role))
+    return _ok(svc.get_all_data(db, user.role, user.id))
 
 
 @router.get("/changes")
@@ -499,7 +499,7 @@ def changes(request: Request, db: Session = Depends(get_db)) -> JSONResponse:
         since = int(request.query_params.get("since") or 0)
     except ValueError:
         since = 0
-    return _ok(svc.get_changes_since(db, user.role, since))
+    return _ok(svc.get_changes_since(db, user.role, since, user.id))
 
 
 @router.post("/sync")

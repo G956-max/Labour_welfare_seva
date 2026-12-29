@@ -189,7 +189,49 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             headers=CSRF,
         )
         assert m_log.status_code == 200
-        assert tc.get("/api/lookup-aadhaar?aadhaar=345678901234").json()["found"] is True
+        # Manager CANNOT see Admin's customer via Aadhaar lookup
+        assert tc.get("/api/lookup-aadhaar?aadhaar=345678901234").json()["found"] is False
+
+        mgr_id = m_log.json()["user"]["id"]
+
+        # Manager creates own customer c-mgr1
+        def _cust(cid: str, name: str, aadhaar: str, extra: dict | None = None) -> dict:
+            base = {
+                "id": cid,
+                "name": name,
+                "mobile": "9999999999",
+                "altMobile": "9888888888",
+                "gender": "M",
+                "dob": "1990-05-10",
+                "aadhaar": aadhaar,
+                "occupation": "Mason",
+                "guardian": "Murugan",
+                "address": "12 Main Road",
+                "district": "Tiruppur",
+                "taluk": "Avinashi",
+                "village": "Kunnathur",
+                "pincode": "638103",
+                "rationNo": "TN-RC-001",
+                "cardNo": "NW-2026-001",
+                "cardRegDate": "2024-01-01",
+                "cardExpiry": "2029-01-01",
+                "bankName": "State Bank of India",
+                "bankBranch": "Avinashi",
+                "accNo": "123456789012",
+                "ifsc": "SBIN0000001",
+            }
+            if extra:
+                base.update(extra)
+            return base
+
+        assert (
+            tc.post(
+                "/api/sync",
+                json={"upserts": {"customers": [_cust("c-mgr1", "MgrCust", "612345678901")]}},
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
 
         emp_res = tc.post(
             "/api/users",
@@ -203,36 +245,140 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             headers=CSRF,
         )
         assert emp_res.status_code == 200
+        emp_id = emp_res.json()["user"]["id"]
 
-        # Sync application handled by Employee & verify weekly leaderboard ranking
+        # Employee logs in: CANNOT see Admin's or Manager's customer, CAN create own customer
+        tc.post("/api/logout", json={}, headers=CSRF)
+        e_log = tc.post(
+            "/api/login",
+            json={"username": "divya.emp", "password": "empPassword1"},
+            headers=CSRF,
+        )
+        assert e_log.status_code == 200
+        assert tc.get("/api/data").json()["customers"] == []
+        # Cross-scope hijack blocked with 403
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "upserts": {
+                        "applications": [
+                            {
+                                "id": "app-hijack",
+                                "customerId": "c-mgr1",
+                                "service": "Blocked",
+                                "fee": 100,
+                                "paid": 100,
+                            }
+                        ]
+                    }
+                },
+                headers=CSRF,
+            ).status_code
+            == 403
+        )
+        # Spoofed createdById is overwritten server-side with emp_id
         from datetime import UTC, datetime
 
         now_iso = datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
-        tc.post(
-            "/api/sync",
-            json={
-                "upserts": {
-                    "applications": [
-                        {
-                            "id": "app1",
-                            "customerId": "c1",
-                            "service": "Income Certificate",
-                            "fee": 250,
-                            "paid": 250,
-                            "receiptNo": r1,
-                            "handledBy": "Divya Emp",
-                            "status": "Completed",
-                            "createdAt": now_iso,
-                        }
-                    ]
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "upserts": {
+                        "customers": [
+                            _cust("c-emp1", "EmpCust", "712345678901", {"createdById": mgr_id})
+                        ],
+                        "applications": [
+                            {
+                                "id": "app1",
+                                "customerId": "c-emp1",
+                                "service": "Income Certificate",
+                                "fee": 250,
+                                "paid": 250,
+                                "receiptNo": r1,
+                                "handledBy": "Divya Emp",
+                                "status": "Completed",
+                                "createdAt": now_iso,
+                            }
+                        ],
+                    },
+                    "deletes": {},
+                    "docs": {},
                 },
-                "deletes": {},
-                "docs": {},
-            },
-            headers=CSRF,
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
+        emp_custs = tc.get("/api/data").json()["customers"]
+        assert [c["id"] for c in emp_custs] == ["c-emp1"]
+        assert emp_custs[0]["createdById"] == emp_id
+        # Manager 1 sees own + subordinate Employee's customer (NOT Admin's c1)
+        tc.post("/api/logout", json={}, headers=CSRF)
+        assert (
+            tc.post(
+                "/api/login",
+                json={"username": "ravi.mgr", "password": "mgrPassword1"},
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
+        m1_ids = {c["id"] for c in tc.get("/api/data").json()["customers"]}
+        assert m1_ids == {"c-mgr1", "c-emp1"}
+        assert tc.get("/api/lookup-aadhaar?aadhaar=712345678901").json()["found"] is True
+        # Admin creates Manager 2 -> Manager 2 cannot see Manager 1 team data
+        tc.post("/api/logout", json={}, headers=CSRF)
+        assert (
+            tc.post(
+                "/api/login",
+                json={"username": "admin", "password": "TestAdminPass!2026"},
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
+        assert {c["id"] for c in tc.get("/api/data").json()["customers"]} == {
+            "c1",
+            "c-mgr1",
+            "c-emp1",
+        }
+        assert (
+            tc.post(
+                "/api/users",
+                json={
+                    "name": "Karthik Mgr2",
+                    "aadhaar": "812345678901",
+                    "username": "karthik.mgr2",
+                    "password": "mgrPassword2",
+                    "role": "manager",
+                },
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
+        tc.post("/api/logout", json={}, headers=CSRF)
+        assert (
+            tc.post(
+                "/api/login",
+                json={"username": "karthik.mgr2", "password": "mgrPassword2"},
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
+        assert tc.get("/api/data").json()["customers"] == []
+        assert [
+            r for r in tc.get("/api/changes?since=0").json()["records"] if r["coll"] != "doc"
+        ] == []
+        assert tc.get("/api/lookup-aadhaar?aadhaar=712345678901").json()["found"] is False
+        assert (
+            tc.post(
+                "/api/sync",
+                json={"upserts": {}, "deletes": {"customers": ["c-emp1"]}},
+                headers=CSRF,
+            ).status_code
+            == 403
         )
 
-        # Employee logs in and checks leaderboard (privacy-safe!) + ledger restriction
+        # Back to Employee 1 for leaderboard & regression checks
         tc.post("/api/logout", json={}, headers=CSRF)
         e_log = tc.post(
             "/api/login",
@@ -291,7 +437,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
                         "applications": [
                             {
                                 "id": "app-paise-bad",
-                                "customerId": "c1",
+                                "customerId": "c-emp1",
                                 "service": "Test",
                                 "fee": 100.50,
                                 "paid": 100.50,
@@ -313,7 +459,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
                         "applications": [
                             {
                                 "id": "app-nan-paid",
-                                "customerId": "c1",
+                                "customerId": "c-emp1",
                                 "service": "Test2",
                                 "paid": "NaN",
                                 "handledBy": "Divya Emp",
@@ -334,7 +480,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
                         "applications": [
                             {
                                 "id": "app-bad-paid",
-                                "customerId": "c1",
+                                "customerId": "c-emp1",
                                 "service": "Test",
                                 "paid": "not-a-number",
                                 "handledBy": "Divya Emp",
@@ -342,7 +488,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
                             },
                             {
                                 "id": "app-p1",
-                                "customerId": "c1",
+                                "customerId": "c-emp1",
                                 "service": "Whole1",
                                 "paid": "10",
                                 "handledBy": "Divya Emp",
@@ -350,7 +496,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
                             },
                             {
                                 "id": "app-p2",
-                                "customerId": "c1",
+                                "customerId": "c-emp1",
                                 "service": "Whole2",
                                 "paid": "20",
                                 "handledBy": "Divya Emp",

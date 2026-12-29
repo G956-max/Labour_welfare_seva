@@ -330,13 +330,100 @@ def list_users_payload(db: Session, actor_role: str, actor_id: str) -> list[dict
     return [x for x in items if x["role"] == "employee" or x["id"] == actor_id]
 
 
+# ---------- hierarchical team visibility ----------
+_SCOPED_COLLS = ("customers", "applications", "enquiries", "reminders")
+_SYNC_PRIORITY = {
+    "customers": 0,
+    "applications": 1,
+    "enquiries": 2,
+    "reminders": 2,
+    "ledger": 3,
+}
+
+
+def _allowed_creator_ids(db: Session, actor_role: str, actor_id: str) -> set[str] | None:
+    """Return allowed creator user IDs, or None for Admin (unrestricted)."""
+    if actor_role == "admin":
+        return None
+    if actor_role == "manager":
+        emp_ids = (
+            db.execute(select(User.id).where(User.created_by == actor_id, User.role == "employee"))
+            .scalars()
+            .all()
+        )
+        return {actor_id, *emp_ids}
+    return {actor_id}
+
+
+def _build_visibility_sets(
+    rows: list[SyncRecord], allowed_ids: set[str] | None
+) -> tuple[set[str], set[str]]:
+    """Return (visible_customer_ids, visible_app_ids) for non-admin actors."""
+    if allowed_ids is None:
+        return set(), set()
+    cust_ids: set[str] = set()
+    app_ids: set[str] = set()
+    for row in rows:
+        if row.deleted or not row.data:
+            continue
+        if row.coll == "customers":
+            data = json.loads(row.data)
+            if data.get("createdById") in allowed_ids:
+                cust_ids.add(row.id)
+    for row in rows:
+        if row.deleted or not row.data:
+            continue
+        if row.coll == "applications":
+            data = json.loads(row.data)
+            cid = data.get("customerId")
+            if (cid and cid in cust_ids) or (not cid and data.get("createdById") in allowed_ids):
+                app_ids.add(row.id)
+    return cust_ids, app_ids
+
+
+def _is_record_visible_to_scope(
+    coll: str,
+    rid: str,
+    data: dict[str, Any] | None,
+    allowed_ids: set[str] | None,
+    vis_cust_ids: set[str],
+    vis_app_ids: set[str],
+) -> bool:
+    if allowed_ids is None or coll in ("links", "doc"):
+        return True
+    if data is None:
+        return False
+    if coll == "customers":
+        return rid in vis_cust_ids or data.get("createdById") in allowed_ids
+    if coll in ("applications", "enquiries", "reminders"):
+        cid = data.get("customerId")
+        if cid:
+            return cid in vis_cust_ids
+        return data.get("createdById") in allowed_ids
+    if coll == "ledger":
+        app_id = data.get("appId")
+        if app_id:
+            return app_id in vis_app_ids
+        return data.get("createdById") in allowed_ids
+    return False
+
+
 # ---------- aadhaar local lookup ----------
-def lookup_customer_by_aadhaar(db: Session, aadhaar: str) -> dict[str, Any] | None:
+def lookup_customer_by_aadhaar(
+    db: Session,
+    aadhaar: str,
+    *,
+    actor_role: str = "admin",
+    actor_id: str = "",
+) -> dict[str, Any] | None:
+    allowed_ids = _allowed_creator_ids(db, actor_role, actor_id)
     stmt = select(SyncRecord).where(SyncRecord.coll == "customers", SyncRecord.deleted == 0)
     for rec in db.execute(stmt).scalars():
         if not rec.data:
             continue
         cust = json.loads(rec.data)
+        if allowed_ids is not None and cust.get("createdById") not in allowed_ids:
+            continue
         addr = ", ".join(
             p for p in (cust.get("address"), cust.get("taluk"), cust.get("district")) if p
         )
@@ -380,14 +467,20 @@ def _stamp(actor_name: str, coll: str, rec: dict[str, Any], old: dict[str, Any] 
                 note["by"] = actor_name
 
 
-def get_all_data(db: Session, role: str) -> dict[str, Any]:
+def get_all_data(db: Session, role: str, user_id: str = "") -> dict[str, Any]:
     version = get_counter(db, "version")
     out: dict[str, Any] = {"version": version, "docs": {}}
     for coll in COLLS:
         out[coll] = []
     rows = db.execute(select(SyncRecord).where(SyncRecord.deleted == 0)).scalars().all()
+    allowed_ids = _allowed_creator_ids(db, role, user_id)
+    vis_cust_ids, vis_app_ids = _build_visibility_sets(rows, allowed_ids)
     for row in rows:
         data = json.loads(row.data) if row.data else None
+        if not _is_record_visible_to_scope(
+            row.coll, row.id, data, allowed_ids, vis_cust_ids, vis_app_ids
+        ):
+            continue
         vis = visible_record(role, row.coll, data)
         if vis is None:
             continue
@@ -398,8 +491,17 @@ def get_all_data(db: Session, role: str) -> dict[str, Any]:
     return out
 
 
-def get_changes_since(db: Session, role: str, since_version: int) -> dict[str, Any]:
+def get_changes_since(
+    db: Session, role: str, since_version: int, user_id: str = ""
+) -> dict[str, Any]:
     version = get_counter(db, "version")
+    allowed_ids = _allowed_creator_ids(db, role, user_id)
+    live_rows = (
+        db.execute(select(SyncRecord).where(SyncRecord.deleted == 0)).scalars().all()
+        if allowed_ids is not None
+        else []
+    )
+    vis_cust_ids, vis_app_ids = _build_visibility_sets(live_rows, allowed_ids)
     stmt = (
         select(SyncRecord)
         .where(SyncRecord.version > since_version, SyncRecord.version <= version)
@@ -408,9 +510,17 @@ def get_changes_since(db: Session, role: str, since_version: int) -> dict[str, A
     records = []
     for row in db.execute(stmt).scalars():
         if row.deleted:
+            # Do not leak tombstones for records outside this user's team scope.
+            if allowed_ids is not None and row.coll in (*_SCOPED_COLLS, "ledger"):
+                continue
             records.append({"coll": row.coll, "id": row.id, "deleted": True, "data": None})
         else:
-            vis = visible_record(role, row.coll, json.loads(row.data) if row.data else None)
+            raw_data = json.loads(row.data) if row.data else None
+            if not _is_record_visible_to_scope(
+                row.coll, row.id, raw_data, allowed_ids, vis_cust_ids, vis_app_ids
+            ):
+                continue
+            vis = visible_record(role, row.coll, raw_data)
             if vis is not None:
                 records.append({"coll": row.coll, "id": row.id, "deleted": False, "data": vis})
     return {"version": version, "records": records}
@@ -530,6 +640,15 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
             raise ForbiddenCompatError("Only Admin can update Settings.")
         items.append(("doc", key, val, False, True))
 
+    items.sort(key=lambda x: _SYNC_PRIORITY.get(x[0], 4))
+    allowed_ids = _allowed_creator_ids(db, user.role, user.id)
+    live_rows = (
+        db.execute(select(SyncRecord).where(SyncRecord.deleted == 0)).scalars().all()
+        if allowed_ids is not None
+        else []
+    )
+    vis_cust_ids, vis_app_ids = _build_visibility_sets(live_rows, allowed_ids)
+
     for coll, rid, rec, is_del, is_doc in items:
         existing = db.get(SyncRecord, (coll, rid))
         old_data = (
@@ -537,6 +656,18 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
             if existing and not existing.deleted and existing.data
             else None
         )
+
+        # Enforce server-side team isolation on updates and deletes.
+        if (
+            allowed_ids is not None
+            and not is_doc
+            and old_data is not None
+            and coll in (*_SCOPED_COLLS, "ledger")
+            and not _is_record_visible_to_scope(
+                coll, rid, old_data, allowed_ids, vis_cust_ids, vis_app_ids
+            )
+        ):
+            raise ForbiddenCompatError("You do not have permission to modify this record.")
 
         if not is_del and not is_doc and rec is not None:
             if coll == "customers" and old_data is None:
@@ -548,6 +679,30 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
                     raise ForbiddenCompatError("Employees cannot modify links.")
                 if coll == "ledger" and old_data is not None:
                     raise ForbiddenCompatError("Employees cannot edit existing ledger entries.")
+
+            # Authoritative server-side ownership stamping (never trust client createdById).
+            if coll in (*_SCOPED_COLLS, "ledger"):
+                if old_data is None:
+                    rec["createdById"] = user.id
+                    rec["createdByName"] = user.name
+                elif old_data.get("createdById"):
+                    rec["createdById"] = old_data["createdById"]
+                    if old_data.get("createdByName"):
+                        rec["createdByName"] = old_data["createdByName"]
+                else:
+                    rec.pop("createdById", None)
+                    rec.pop("createdByName", None)
+
+            # Prevent attaching applications/enquiries/reminders/ledger to another team's records.
+            if allowed_ids is not None and coll in ("applications", "enquiries", "reminders"):
+                cid = rec.get("customerId")
+                if cid and cid not in vis_cust_ids:
+                    raise ForbiddenCompatError("You cannot access another team's customer.")
+            if allowed_ids is not None and coll == "ledger":
+                app_id = rec.get("appId")
+                if app_id and app_id not in vis_app_ids:
+                    raise ForbiddenCompatError("You cannot access another team's application.")
+
             if coll == "links" and rec.get("password") == "(hidden)":
                 rec["password"] = old_data.get("password", "") if old_data else ""
             _stamp(user.name, coll, rec, old_data)
@@ -555,6 +710,12 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
                 rnum = receipt_num(rec.get("receiptNo"))
                 if rnum:
                     raise_counter(db, "receipt", rnum)
+
+            if allowed_ids is not None:
+                if coll == "customers":
+                    vis_cust_ids.add(rid)
+                elif coll == "applications":
+                    vis_app_ids.add(rid)
 
         next_ver = incr_counter(db, "version")
         if existing is None:
