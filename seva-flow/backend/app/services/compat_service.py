@@ -101,11 +101,8 @@ _IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
 
 
 def visible_record(role: str, coll: str, data: dict[str, Any] | None) -> dict[str, Any] | None:
-    if role == "employee":
-        if coll == "ledger":
-            return None
-        if coll == "links" and data is not None:
-            return {**data, "password": "(hidden)" if data.get("password") else ""}
+    if role == "employee" and coll == "links" and data is not None:
+        return {**data, "password": "(hidden)" if data.get("password") else ""}
     if role != "admin" and coll == "doc" and data is not None and data.get("bankAccountNo"):
         acc = re.sub(r"\D", "", str(data.get("bankAccountNo") or ""))
         masked = f"****{acc[-4:]}" if len(acc) >= 4 else "****"
@@ -341,8 +338,13 @@ _SYNC_PRIORITY = {
 }
 
 
-def _allowed_creator_ids(db: Session, actor_role: str, actor_id: str) -> set[str] | None:
-    """Return allowed creator user IDs, or None for Admin (unrestricted)."""
+def _allowed_creator_ids(_db: Session, _actor_role: str, actor_id: str) -> set[str] | None:
+    """Strict creator-only isolation for raw customer details & amounts across ALL roles."""
+    return {actor_id}
+
+
+def _count_scope_user_ids(db: Session, actor_role: str, actor_id: str) -> set[str] | None:
+    """Count-only analytics scope: Admin = all users, Manager = own + team, Employee = self."""
     if actor_role == "admin":
         return None
     if actor_role == "manager":
@@ -674,11 +676,8 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
                 _validate_new_customer(rec)
             if coll == "applications" and old_data is None:
                 _validate_new_application(rec)
-            if user.role == "employee":
-                if coll == "links":
-                    raise ForbiddenCompatError("Employees cannot modify links.")
-                if coll == "ledger" and old_data is not None:
-                    raise ForbiddenCompatError("Employees cannot edit existing ledger entries.")
+            if user.role == "employee" and coll == "links":
+                raise ForbiddenCompatError("Employees cannot modify links.")
 
             # Authoritative server-side ownership stamping (never trust client createdById).
             if coll in (*_SCOPED_COLLS, "ledger"):
@@ -885,15 +884,144 @@ def _week_bounds(ref_iso: str | None) -> tuple[str, str]:
     return start.isoformat(), end.isoformat()
 
 
+def compute_counts(
+    db: Session,
+    actor_role: str,
+    actor_id: str,
+    *,
+    date_ref: str | None = None,
+    month_ref: str | None = None,
+    year_ref: str | None = None,
+    employee_filter: str | None = None,
+) -> dict[str, Any]:
+    """Count-only summary (ZERO customer personal details, ZERO monetary amounts)."""
+    import calendar
+
+    ref_date = _local_date(date_ref)
+    ref_month = (
+        month_ref if (month_ref and re.fullmatch(r"\d{4}-\d{2}", month_ref)) else ref_date[:7]
+    )
+    ref_year = year_ref if (year_ref and re.fullmatch(r"\d{4}", year_ref)) else ref_month[:4]
+    y_int, m_int = int(ref_month[:4]), int(ref_month[5:7])
+    days_in_month = calendar.monthrange(y_int, m_int)[1]
+
+    users = db.execute(select(User)).scalars().all()
+    scope_ids = _count_scope_user_ids(db, actor_role, actor_id)
+    users_by_id = {u.id: u for u in users}
+    names_by_id = {u.id: u.name for u in users}
+
+    by_uid: dict[str, dict[str, Any]] = {}
+    for u in users:
+        if scope_ids is not None and u.id not in scope_ids:
+            continue
+        by_uid[u.id] = {
+            "id": u.id,
+            "name": u.name,
+            "username": u.username,
+            "role": u.role,
+            "active": bool(u.active),
+            "photo": u.photo,
+            "managerName": names_by_id.get(u.created_by) if u.created_by else None,
+            "customers": 0,
+            "dayForms": 0,
+            "monthForms": 0,
+            "yearForms": 0,
+            "totalForms": 0,
+        }
+
+    daily_counts = [0] * days_in_month
+    monthly_counts = [0] * 12
+    emp_filter_lc = (employee_filter or "").strip().lower()
+    available_years = {str(date.today().year), ref_year}
+
+    def _matches_emp(owner_id: str | None) -> bool:
+        if not emp_filter_lc:
+            return True
+        if not owner_id:
+            return False
+        u = users_by_id.get(owner_id)
+        return bool(u and u.name.strip().lower() == emp_filter_lc)
+
+    rows = (
+        db.execute(
+            select(SyncRecord).where(
+                SyncRecord.coll.in_(("customers", "applications")), SyncRecord.deleted == 0
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        if not row.data:
+            continue
+        data = json.loads(row.data)
+        owner_id = data.get("createdById")
+        if scope_ids is not None and owner_id not in scope_ids:
+            continue
+        if row.coll == "customers":
+            if owner_id in by_uid:
+                by_uid[owner_id]["customers"] += 1
+        elif row.coll == "applications":
+            d = _local_date(data.get("createdAt"))
+            if re.fullmatch(r"\d{4}", d[:4]):
+                available_years.add(d[:4])
+            if owner_id in by_uid:
+                rec = by_uid[owner_id]
+                rec["totalForms"] += 1
+                if d == ref_date:
+                    rec["dayForms"] += 1
+                if d[:7] == ref_month:
+                    rec["monthForms"] += 1
+                if d[:4] == ref_year:
+                    rec["yearForms"] += 1
+            if _matches_emp(owner_id):
+                if d[:7] == ref_month:
+                    idx = int(d[8:10]) - 1
+                    if 0 <= idx < days_in_month:
+                        daily_counts[idx] += 1
+                if d[:4] == ref_year:
+                    m_idx = int(d[5:7]) - 1
+                    if 0 <= m_idx < 12:
+                        monthly_counts[m_idx] += 1
+
+    staff_rows = sorted(
+        by_uid.values(),
+        key=lambda x: (-x["dayForms"], -x["monthForms"], -x["totalForms"], x["name"].lower()),
+    )
+    totals = {
+        "customers": sum(r["customers"] for r in staff_rows),
+        "dayForms": sum(r["dayForms"] for r in staff_rows),
+        "monthForms": sum(r["monthForms"] for r in staff_rows),
+        "yearForms": sum(r["yearForms"] for r in staff_rows),
+        "totalForms": sum(r["totalForms"] for r in staff_rows),
+    }
+    return {
+        "date": ref_date,
+        "month": ref_month,
+        "year": ref_year,
+        "years": sorted(available_years, reverse=True),
+        "scope": "all"
+        if actor_role == "admin"
+        else ("team" if actor_role == "manager" else "self"),
+        "employee": employee_filter or None,
+        "totals": totals,
+        "rows": staff_rows,
+        "daily": daily_counts,
+        "monthly": monthly_counts,
+    }
+
+
 def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, Any]:
+    """Count-only weekly leaderboard (ranked strictly by forms count; ZERO amounts exposed)."""
     start, end = _week_bounds(week_ref)
     users = db.execute(select(User)).scalars().all()
     users_by_id = {u.id: u for u in users}
     names_by_id = {u.id: u.name for u in users}
 
+    by_id: dict[str, dict[str, Any]] = {}
     by_name: dict[str, dict[str, Any]] = {}
     for u in users:
-        by_name[(u.name or "").strip().lower()] = {
+        rec = {
             "id": u.id,
             "name": u.name,
             "role": u.role,
@@ -902,8 +1030,9 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
             "managerId": u.created_by,
             "managerName": names_by_id.get(u.created_by) if u.created_by else None,
             "forms": 0,
-            "income": Decimal("0.00"),
         }
+        by_id[u.id] = rec
+        by_name[(u.name or "").strip().lower()] = rec
 
     app_rows = db.execute(
         select(SyncRecord).where(SyncRecord.coll == "applications", SyncRecord.deleted == 0)
@@ -915,41 +1044,42 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
         d = _local_date(app_data.get("createdAt"))
         if not (start <= d <= end):
             continue
-        history = app_data.get("history") or []
-        fallback_by = history[0].get("by") if history and isinstance(history[0], dict) else None
-        staff = (
-            str(app_data.get("handledBy") or fallback_by or "Unassigned").strip() or "Unassigned"
-        )
-        key = staff.lower()
-        if key not in by_name:
-            by_name[key] = {
-                "id": None,
-                "name": staff,
-                "role": "employee",
-                "active": True,
-                "photo": None,
-                "managerId": None,
-                "managerName": None,
-                "forms": 0,
-                "income": Decimal("0.00"),
-            }
-        entry = by_name[key]
+        owner_id = app_data.get("createdById")
+        if owner_id and owner_id in by_id:
+            entry = by_id[owner_id]
+        else:
+            history = app_data.get("history") or []
+            fallback_by = history[0].get("by") if history and isinstance(history[0], dict) else None
+            staff = (
+                str(app_data.get("handledBy") or fallback_by or "Unassigned").strip()
+                or "Unassigned"
+            )
+            key = staff.lower()
+            if key not in by_name:
+                by_name[key] = {
+                    "id": None,
+                    "name": staff,
+                    "role": "employee",
+                    "active": True,
+                    "photo": None,
+                    "managerId": None,
+                    "managerName": None,
+                    "forms": 0,
+                }
+            entry = by_name[key]
         entry["forms"] += 1
-        paid = app_data.get("paid")
-        fee = app_data.get("fee")
-        entry["income"] += _safe_money(paid if (paid is not None and paid != "") else fee)
 
     all_stats = list(by_name.values())
     employees = sorted(
         [s for s in all_stats if s["role"] == "employee"],
-        key=lambda x: (-x["income"], -x["forms"], x["name"].lower()),
+        key=lambda x: (-x["forms"], x["name"].lower()),
     )
     for idx, emp in enumerate(employees, start=1):
         emp["rank"] = idx
 
     staff_all = sorted(
         all_stats,
-        key=lambda x: (-x["income"], -x["forms"], x["name"].lower()),
+        key=lambda x: (-x["forms"], x["name"].lower()),
     )
     for idx, member in enumerate(staff_all, start=1):
         member["rank"] = idx
@@ -958,7 +1088,7 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
     for u in users:
         if u.role != "manager":
             continue
-        own = by_name.get((u.name or "").strip().lower(), {"forms": 0, "income": Decimal("0.00")})
+        own = by_id.get(u.id, {"forms": 0})
         team_map[u.id] = {
             "managerId": u.id,
             "managerName": u.name,
@@ -966,11 +1096,8 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
             "photo": u.photo,
             "isDirectAdmin": False,
             "ownForms": own["forms"],
-            "ownIncome": own["income"],
             "empForms": 0,
-            "empIncome": Decimal("0.00"),
             "teamForms": own["forms"],
-            "teamIncome": own["income"],
             "members": [],
         }
 
@@ -983,22 +1110,18 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
             "active": emp["active"],
             "photo": emp["photo"],
             "forms": emp["forms"],
-            "income": emp["income"],
         }
         if mgr and mgr.role == "manager" and mgr.id in team_map:
             team = team_map[mgr.id]
             team["members"].append(member_summary)
             team["empForms"] += emp["forms"]
-            team["empIncome"] += emp["income"]
             team["teamForms"] += emp["forms"]
-            team["teamIncome"] += emp["income"]
         else:
             direct_members.append(member_summary)
 
     teams = list(team_map.values())
     if direct_members:
         emp_forms = sum(m["forms"] for m in direct_members)
-        emp_income = sum((m["income"] for m in direct_members), Decimal("0.00"))
         teams.append(
             {
                 "managerId": "direct-admin",
@@ -1007,41 +1130,24 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
                 "photo": None,
                 "isDirectAdmin": True,
                 "ownForms": 0,
-                "ownIncome": Decimal("0.00"),
                 "empForms": emp_forms,
-                "empIncome": emp_income,
                 "teamForms": emp_forms,
-                "teamIncome": emp_income,
                 "members": direct_members,
             }
         )
 
     for team in teams:
-        team["members"].sort(key=lambda x: (-x["income"], -x["forms"], x["name"].lower()))
-    teams.sort(key=lambda x: (-x["teamIncome"], -x["teamForms"], x["managerName"].lower()))
+        team["members"].sort(key=lambda x: (-x["forms"], x["name"].lower()))
+    teams.sort(key=lambda x: (-x["teamForms"], x["managerName"].lower()))
     for idx, team in enumerate(teams, start=1):
         team["rank"] = idx
-
-    def _to_json_money(val: Decimal) -> float:
-        return float(val.quantize(Decimal("0.01")))
-
-    total_income = sum((s["income"] for s in all_stats), Decimal("0.00"))
-    for s in all_stats:
-        s["income"] = _to_json_money(s["income"])
-    for team in teams:
-        team["ownIncome"] = _to_json_money(team["ownIncome"])
-        team["empIncome"] = _to_json_money(team["empIncome"])
-        team["teamIncome"] = _to_json_money(team["teamIncome"])
-        for m in team["members"]:
-            m["income"] = _to_json_money(m["income"])
 
     return {
         "weekStart": start,
         "weekEnd": end,
         "totalForms": sum(s["forms"] for s in all_stats),
-        "totalIncome": _to_json_money(total_income),
-        "topEmployee": next((e for e in employees if e["income"] > 0 or e["forms"] > 0), None),
-        "topTeam": next((t for t in teams if t["teamIncome"] > 0 or t["teamForms"] > 0), None),
+        "topEmployee": next((e for e in employees if e["forms"] > 0), None),
+        "topTeam": next((t for t in teams if t["teamForms"] > 0), None),
         "employees": employees,
         "staffAll": staff_all,
         "teams": teams,
@@ -1049,7 +1155,8 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
 
 
 # ---------- backup / restore ----------
-def export_backup_payload(db: Session) -> dict[str, Any]:
+def export_backup_payload(db: Session, actor_id: str | None = None) -> dict[str, Any]:
+    """Export only the requesting actor's own records + shared docs (never expose other users)."""
     out: dict[str, Any] = {
         "schema": 1,
         "exportedAt": utc_now_iso(),
@@ -1057,8 +1164,15 @@ def export_backup_payload(db: Session) -> dict[str, Any]:
     }
     for coll in COLLS:
         out[coll] = []
-    for row in db.execute(select(SyncRecord).where(SyncRecord.deleted == 0)).scalars():
+    rows = db.execute(select(SyncRecord).where(SyncRecord.deleted == 0)).scalars().all()
+    allowed_ids = {actor_id} if actor_id else None
+    vis_cust_ids, vis_app_ids = _build_visibility_sets(rows, allowed_ids)
+    for row in rows:
         data = json.loads(row.data) if row.data else None
+        if not _is_record_visible_to_scope(
+            row.coll, row.id, data, allowed_ids, vis_cust_ids, vis_app_ids
+        ):
+            continue
         if row.coll == "doc":
             out[row.id] = data
         elif row.coll in out:

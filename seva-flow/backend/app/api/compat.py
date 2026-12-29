@@ -257,6 +257,25 @@ def leaderboard(request: Request, db: Session = Depends(get_db)) -> JSONResponse
     return _ok(svc.compute_leaderboard(db, request.query_params.get("week")))
 
 
+@router.get("/counts")
+def counts(request: Request, db: Session = Depends(get_db)) -> JSONResponse:
+    """Count-only analytics endpoint (ZERO customer personal details, ZERO monetary amounts)."""
+    user, err = _require_user(request, db)
+    if err is not None or user is None:
+        return err or _err(401, "Login required")
+    return _ok(
+        svc.compute_counts(
+            db,
+            user.role,
+            user.id,
+            date_ref=request.query_params.get("date"),
+            month_ref=request.query_params.get("month"),
+            year_ref=request.query_params.get("year"),
+            employee_filter=request.query_params.get("employee"),
+        )
+    )
+
+
 @router.get("/users")
 def list_users(request: Request, db: Session = Depends(get_db)) -> JSONResponse:
     user, err = _require_user(request, db)
@@ -604,7 +623,7 @@ def backup(request: Request, db: Session = Depends(get_db)) -> JSONResponse:
     denied = _require_role(user, "admin")
     if denied is not None:
         return denied
-    payload = svc.export_backup_payload(db)
+    payload = svc.export_backup_payload(db, actor_id=user.id)
     filename = f"sevaflow-backup-{svc.utc_now_iso()[:10]}.json"
     return JSONResponse(
         status_code=200,

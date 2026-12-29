@@ -313,7 +313,8 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
         emp_custs = tc.get("/api/data").json()["customers"]
         assert [c["id"] for c in emp_custs] == ["c-emp1"]
         assert emp_custs[0]["createdById"] == emp_id
-        # Manager 1 sees own + subordinate Employee's customer (NOT Admin's c1)
+        # Manager 1 sees ONLY own customer in /api/data (NOT Employee's details or Admin's c1)
+        # AND sees team COUNTS ONLY via /api/counts (NO customer details, NO amounts!)
         tc.post("/api/logout", json={}, headers=CSRF)
         assert (
             tc.post(
@@ -324,9 +325,19 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             == 200
         )
         m1_ids = {c["id"] for c in tc.get("/api/data").json()["customers"]}
-        assert m1_ids == {"c-mgr1", "c-emp1"}
-        assert tc.get("/api/lookup-aadhaar?aadhaar=712345678901").json()["found"] is True
-        # Admin creates Manager 2 -> Manager 2 cannot see Manager 1 team data
+        assert m1_ids == {"c-mgr1"}
+        assert tc.get("/api/lookup-aadhaar?aadhaar=712345678901").json()["found"] is False
+        m1_counts = tc.get("/api/counts").json()
+        assert m1_counts["scope"] == "team"
+        assert m1_counts["totals"]["customers"] == 2
+        assert m1_counts["totals"]["totalForms"] == 1
+        assert "income" not in str(m1_counts).lower()
+        assert "amount" not in str(m1_counts).lower()
+        assert "EmpCust" not in str(m1_counts)
+        assert "712345678901" not in str(m1_counts)
+
+        # Admin sees ONLY own customer in /api/data (c1) & ALL users' counts via /api/counts
+        # (NO other users' customer details or amounts, even in /api/backup!)
         tc.post("/api/logout", json={}, headers=CSRF)
         assert (
             tc.post(
@@ -336,11 +347,17 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             ).status_code
             == 200
         )
-        assert {c["id"] for c in tc.get("/api/data").json()["customers"]} == {
-            "c1",
-            "c-mgr1",
-            "c-emp1",
-        }
+        assert {c["id"] for c in tc.get("/api/data").json()["customers"]} == {"c1"}
+        admin_backup = tc.get("/api/backup").json()
+        assert {c["id"] for c in admin_backup["customers"]} == {"c1"}
+        admin_counts = tc.get("/api/counts").json()
+        assert admin_counts["scope"] == "all"
+        assert admin_counts["totals"]["customers"] == 3
+        assert admin_counts["totals"]["totalForms"] == 1
+        assert "income" not in str(admin_counts).lower()
+        assert "amount" not in str(admin_counts).lower()
+        assert "EmpCust" not in str(admin_counts)
+        assert "MgrCust" not in str(admin_counts)
         assert (
             tc.post(
                 "/api/users",
@@ -368,6 +385,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
         assert [
             r for r in tc.get("/api/changes?since=0").json()["records"] if r["coll"] != "doc"
         ] == []
+        assert tc.get("/api/counts").json()["totals"]["customers"] == 0
         assert tc.get("/api/lookup-aadhaar?aadhaar=712345678901").json()["found"] is False
         assert (
             tc.post(
@@ -378,7 +396,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             == 403
         )
 
-        # Back to Employee 1 for leaderboard & regression checks
+        # Back to Employee 1 for leaderboard (COUNT-ONLY, zero amounts!) & regression checks
         tc.post("/api/logout", json={}, headers=CSRF)
         e_log = tc.post(
             "/api/login",
@@ -388,12 +406,38 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
         assert e_log.status_code == 200
         lb = tc.get("/api/leaderboard").json()
         assert lb["topEmployee"]["name"] == "Divya Emp"
-        assert lb["topEmployee"]["income"] == 250
+        assert lb["topEmployee"]["forms"] == 1
         assert lb["topTeam"]["managerName"] == "Ravi Manager"
-        assert lb["topTeam"]["teamIncome"] == 250
+        assert lb["topTeam"]["teamForms"] == 1
+        assert "income" not in str(lb).lower()
+        assert "amount" not in str(lb).lower()
+        assert "250" not in str(lb)
         assert "456789012345" not in str(lb)
         assert "234567890123" not in str(lb)
         assert tc.get("/api/data").json()["ledger"] == []
+        # Employee CAN save & read their OWN ledger entry (amounts visible ONLY to creator!)
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "upserts": {
+                        "ledger": [
+                            {
+                                "id": "led-emp1",
+                                "type": "income",
+                                "amount": 250,
+                                "date": now_iso[:10],
+                                "note": "Own entry",
+                                "appId": "app1",
+                            }
+                        ]
+                    }
+                },
+                headers=CSRF,
+            ).status_code
+            == 200
+        )
+        assert [x["id"] for x in tc.get("/api/data").json()["ledger"]] == ["led-emp1"]
         assert (
             tc.post(
                 "/api/sync",
@@ -510,7 +554,9 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             == 200
         )
         lb2 = tc.get("/api/leaderboard").json()
-        assert lb2["topEmployee"]["income"] == 280.0
+        assert lb2["topEmployee"]["forms"] == 4
+        assert "income" not in str(lb2).lower()
+        assert "amount" not in str(lb2).lower()
 
         # Admin checks: duplicate username -> 409, bad restore counter -> 400
         tc.post("/api/logout", json={}, headers=CSRF)
