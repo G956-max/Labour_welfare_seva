@@ -5,11 +5,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'">
+    content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'">
   <title>Login — Labour Welfare Seva</title>
   <link rel="icon" href="/icon.png">
-  <link rel="preload" as="video" type="video/mp4" href="/workers-hero.mp4?v=6">
-  <link rel="stylesheet" href="/login.css?v=6">
+  <link rel="preload" as="image" href="/workers-hero-wave.jpg?v=7">
+  <link rel="stylesheet" href="/login.css?v=7">
 </head>
 
 <body>
@@ -26,11 +26,7 @@
     <!-- Left monochrome diverse workforce hero -->
     <section class="hero" aria-label="Labour Welfare Seva overview">
       <div class="hero-media" aria-hidden="true">
-        <div class="hero-photo-stage" id="hero-stage">
-          <video class="hero-video" id="hero-video" autoplay muted loop playsinline preload="auto" poster="/workers-hero.jpg?v=6">
-            <source src="/workers-hero.mp4?v=6" type="video/mp4">
-          </video>
-        </div>
+        <div class="hero-photo" id="hero-photo"></div>
         <div class="hero-rays"></div>
         <div class="hero-mist"></div>
         <div class="hero-scrim"></div>
@@ -185,7 +181,7 @@
       </div>
     </section>
   </main>
-  <script type="module" src="/js/login.js?v=6"></script>
+  <script type="module" src="/js/login.js?v=7"></script>
 </body>
 
 </html>

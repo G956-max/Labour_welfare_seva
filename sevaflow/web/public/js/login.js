@@ -51,19 +51,6 @@ async function post(url, body) {
     forgotBtn.onclick = () => { forgotBox.hidden = !forgotBox.hidden; };
   }
 
-  const heroVideo = $('#hero-video');
-  if (heroVideo) {
-    const keepPlaying = () => {
-      heroVideo.muted = true;
-      const p = heroVideo.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
-    };
-    keepPlaying();
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && heroVideo.paused) keepPlaying();
-    });
-  }
-
   $('#login-form').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
