@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 
 from alembic import command
@@ -15,6 +16,13 @@ TINY_PNG = (
     "data:image/png;base64,"
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 )
+TINY_DOCS = {
+    "aadhaar": {"dataUrl": TINY_PNG, "name": "aadhaar.jpg", "sizeBytes": 68},
+    "rationCard": {"dataUrl": TINY_PNG, "name": "ration.jpg", "sizeBytes": 68},
+    "welfareCard": {"dataUrl": TINY_PNG, "name": "welfare.jpg", "sizeBytes": 68},
+    "passbook": {"dataUrl": TINY_PNG, "name": "passbook.jpg", "sizeBytes": 68},
+}
+OVERSIZED_DOC_URL = "data:image/jpeg;base64," + base64.b64encode(b"\xff" * (51 * 1024)).decode()
 
 
 def _migrated_settings(db_url: str) -> Settings:
@@ -115,7 +123,39 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             == 400
         )
 
-        # Configure UPI ID & generate dynamic QR
+        # Missing KYC documents or oversized (>50 KB) document must be rejected with 400
+        base_c1 = {
+            "id": "c-nodocs",
+            "name": "NoDocs",
+            "mobile": "9999999999",
+            "altMobile": "9888888888",
+            "gender": "M",
+            "dob": "1990-05-10",
+            "aadhaar": "345678901234",
+            "occupation": "Mason",
+            "guardian": "Murugan",
+            "address": "12 Main Road",
+            "district": "Tiruppur",
+            "taluk": "Avinashi",
+            "village": "Kunnathur",
+            "pincode": "638103",
+            "rationNo": "TN-RC-001",
+            "cardNo": "NW-2026-001",
+            "cardRegDate": "2024-01-01",
+            "cardExpiry": "2029-01-01",
+            "bankName": "State Bank of India",
+            "bankBranch": "Avinashi",
+            "accNo": "123456789012",
+            "ifsc": "SBIN0000001",
+        }
+        assert (
+            tc.post(
+                "/api/sync",
+                json={"upserts": {"customers": [base_c1]}},
+                headers=CSRF,
+            ).status_code
+            == 400
+        )
         assert (
             tc.post(
                 "/api/sync",
@@ -123,31 +163,27 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
                     "upserts": {
                         "customers": [
                             {
-                                "id": "c1",
-                                "name": "Senthil",
-                                "mobile": "9999999999",
-                                "altMobile": "9888888888",
-                                "gender": "M",
-                                "dob": "1990-05-10",
-                                "aadhaar": "345678901234",
-                                "occupation": "Mason",
-                                "guardian": "Murugan",
-                                "address": "12 Main Road",
-                                "district": "Tiruppur",
-                                "taluk": "Avinashi",
-                                "village": "Kunnathur",
-                                "pincode": "638103",
-                                "rationNo": "TN-RC-001",
-                                "cardNo": "NW-2026-001",
-                                "cardRegDate": "2024-01-01",
-                                "cardExpiry": "2029-01-01",
-                                "bankName": "State Bank of India",
-                                "bankBranch": "Avinashi",
-                                "accNo": "123456789012",
-                                "ifsc": "SBIN0000001",
+                                **base_c1,
+                                "id": "c-bigdoc",
+                                "documents": {
+                                    **TINY_DOCS,
+                                    "passbook": {"dataUrl": OVERSIZED_DOC_URL},
+                                },
                             }
                         ]
-                    },
+                    }
+                },
+                headers=CSRF,
+            ).status_code
+            == 400
+        )
+
+        # Configure UPI ID & generate dynamic QR
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "upserts": {"customers": [{**base_c1, "id": "c1", "documents": TINY_DOCS}]},
                     "deletes": {},
                     "docs": {
                         "settings": {
@@ -219,6 +255,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
                 "bankBranch": "Avinashi",
                 "accNo": "123456789012",
                 "ifsc": "SBIN0000001",
+                "documents": TINY_DOCS,
             }
             if extra:
                 base.update(extra)

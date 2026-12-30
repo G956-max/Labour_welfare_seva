@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import io
 import json
 import re
@@ -553,6 +554,52 @@ _REQUIRED_CUSTOMER_FIELDS = (
 )
 
 
+_REQUIRED_CUSTOMER_DOCS = (
+    ("aadhaar", "Aadhaar Card"),
+    ("rationCard", "Ration Card"),
+    ("welfareCard", "Welfare Card"),
+    ("passbook", "Bank Passbook"),
+)
+_DOC_MAX_BYTES = 50 * 1024  # 50 KB binary limit
+_DOC_DATA_URL_RE = re.compile(r"^data:image/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$")
+
+
+def _validate_customer_documents(docs: object, *, required_all: bool) -> None:
+    """Validate customer KYC document images are valid base64 images <= 50 KB each."""
+    if docs is None:
+        if required_all:
+            raise BadCompatPayloadError(
+                "Aadhaar, Ration Card, Welfare Card, and Bank Passbook photos are required."
+            )
+        return
+    if not isinstance(docs, dict):
+        raise BadCompatPayloadError("Invalid documents format.")
+    for key, label in _REQUIRED_CUSTOMER_DOCS:
+        item = docs.get(key)
+        if item is None or item == {}:
+            if required_all:
+                raise BadCompatPayloadError(f"{label} photo is required for a new customer.")
+            continue
+        if not isinstance(item, dict):
+            raise BadCompatPayloadError(f"Invalid {label} document entry.")
+        data_url = item.get("dataUrl")
+        if not data_url:
+            if required_all:
+                raise BadCompatPayloadError(f"{label} photo is required for a new customer.")
+            continue
+        if not isinstance(data_url, str) or len(data_url) > 72000:
+            raise BadCompatPayloadError(f"{label} photo must be 50 KB or smaller.")
+        match = _DOC_DATA_URL_RE.match(data_url)
+        if match is None:
+            raise BadCompatPayloadError(f"{label} photo must be a valid JPG, PNG, or WebP image.")
+        try:
+            raw = base64.b64decode(match.group(1), validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise BadCompatPayloadError(f"{label} photo base64 data is invalid.") from exc
+        if not raw or len(raw) > _DOC_MAX_BYTES:
+            raise BadCompatPayloadError(f"{label} photo must be 50 KB or smaller.")
+
+
 def _validate_new_customer(rec: dict[str, Any]) -> None:
     """Enforce that all customer profile fields are provided and formatted when creating."""
     for key, label in _REQUIRED_CUSTOMER_FIELDS:
@@ -580,6 +627,7 @@ def _validate_new_customer(rec: dict[str, Any]) -> None:
         raise BadCompatPayloadError("Invalid IFSC code format.")
     if str(rec.get("cardExpiry")) < str(rec.get("cardRegDate")):
         raise BadCompatPayloadError("Card Expiry must be on or after Card Reg Date.")
+    _validate_customer_documents(rec.get("documents"), required_all=True)
 
 
 def _validate_whole_rupee_amount(raw: object, label: str) -> None:
@@ -674,6 +722,8 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
         if not is_del and not is_doc and rec is not None:
             if coll == "customers" and old_data is None:
                 _validate_new_customer(rec)
+            elif coll == "customers" and old_data is not None:
+                _validate_customer_documents(rec.get("documents"), required_all=False)
             if coll == "applications" and old_data is None:
                 _validate_new_application(rec)
             if user.role == "employee" and coll == "links":

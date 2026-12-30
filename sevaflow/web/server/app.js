@@ -66,6 +66,49 @@ function validateNewCustomer(rec) {
   if (String(rec.cardExpiry) < String(rec.cardRegDate)) {
     throw new BadRequest('Card Expiry must be on or after Card Reg Date.');
   }
+  validateCustomerDocuments(rec.documents, true);
+}
+
+const REQUIRED_CUSTOMER_DOCS = [
+  ['aadhaar', 'Aadhaar Card'],
+  ['rationCard', 'Ration Card'],
+  ['welfareCard', 'Welfare Card'],
+  ['passbook', 'Bank Passbook'],
+];
+const DOC_MAX_BYTES = 50 * 1024; // 50 KB binary limit
+const DOC_DATA_URL_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+
+function validateCustomerDocuments(docs, requiredAll) {
+  if (docs === undefined || docs === null) {
+    if (requiredAll) throw new BadRequest('Aadhaar, Ration Card, Welfare Card, and Bank Passbook photos are required.');
+    return;
+  }
+  if (typeof docs !== 'object' || Array.isArray(docs)) {
+    throw new BadRequest('Invalid documents format.');
+  }
+  for (const [key, label] of REQUIRED_CUSTOMER_DOCS) {
+    const item = docs[key];
+    if (item === undefined || item === null) {
+      if (requiredAll) throw new BadRequest(`${label} photo is required for a new customer.`);
+      continue;
+    }
+    if (typeof item !== 'object' || Array.isArray(item)) {
+      throw new BadRequest(`Invalid ${label} document entry.`);
+    }
+    if (!item.dataUrl) {
+      if (requiredAll) throw new BadRequest(`${label} photo is required for a new customer.`);
+      continue;
+    }
+    if (typeof item.dataUrl !== 'string' || item.dataUrl.length > 72000) {
+      throw new BadRequest(`${label} photo must be 50 KB or smaller.`);
+    }
+    const m = DOC_DATA_URL_RE.exec(item.dataUrl);
+    if (!m) throw new BadRequest(`${label} photo must be a valid JPG, PNG, or WebP image.`);
+    const buf = Buffer.from(m[1], 'base64');
+    if (!buf.length || buf.length > DOC_MAX_BYTES) {
+      throw new BadRequest(`${label} photo must be 50 KB or smaller.`);
+    }
+  }
 }
 // Stamp server-side identity on newly added history / note entries.
 function stamp(user, coll, rec, old) {
@@ -188,6 +231,7 @@ const computeChange = (user, scope) => (it, old) => {
     throw new Forbidden('Employee-க்கு இணைப்புகளை மாற்ற அனுமதி இல்லை');
   }
   if (it.coll === 'customers' && !old) validateNewCustomer(rec);
+  else if (it.coll === 'customers' && old) validateCustomerDocuments(rec.documents, false);
   if (it.coll === 'applications' && !old) validateNewApplication(rec);
   if (SCOPED_COLLS.includes(it.coll) || it.coll === 'ledger') {
     if (!old) {

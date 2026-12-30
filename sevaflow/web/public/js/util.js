@@ -125,3 +125,138 @@ export function formData(form) {
   }
   return o;
 }
+
+// ---- document image compression (auto-shrinks any photo strictly <= 50 KB JPEG) ----
+export const DOC_MAX_BYTES = 50 * 1024; // 50 KB binary limit
+export const DOC_MAX_INPUT_BYTES = 30 * 1024 * 1024; // Accept camera photos up to 30 MB
+
+export function fmtBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+function canvasToBlob(canvas, type, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('Photo-வை compress செய்ய முடியவில்லை.'));
+    }, type, quality);
+  });
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onerror = () => reject(new Error('Image-ஐ படிக்க முடியவில்லை.'));
+    r.onload = () => resolve(String(r.result || ''));
+    r.readAsDataURL(blob);
+  });
+}
+
+async function decodeImageSource(file) {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return { src: bmp, w: bmp.width, h: bmp.height, close: () => bmp.close && bmp.close() };
+    } catch (_) { /* fall back to HTMLImageElement */ }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error('Image-ஐ திறக்க முடியவில்லை. JPG / PNG / WebP photo தேர்வு செய்யவும்.'));
+      im.src = url;
+    });
+    return {
+      src: img,
+      w: img.naturalWidth || img.width,
+      h: img.naturalHeight || img.height,
+      close: () => URL.revokeObjectURL(url),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(url);
+    throw err;
+  }
+}
+
+export async function compressImageTo50KB(file, maxBytes = DOC_MAX_BYTES) {
+  if (!file) throw new Error('File தேர்வு செய்யவில்லை.');
+  if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type || '')) {
+    throw new Error('JPG, PNG அல்லது WebP photo மட்டும் upload செய்யவும்.');
+  }
+  if (file.size > DOC_MAX_INPUT_BYTES) {
+    throw new Error('Photo அளவு 30 MB-க்கு குறைவாக இருக்க வேண்டும்.');
+  }
+  const decoded = await decodeImageSource(file);
+  try {
+    const srcW = Math.max(1, decoded.w);
+    const srcH = Math.max(1, decoded.h);
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    const dims = [1400, 1200, 1024, 880, 760, 640, 520, 420, 340, 260, 200];
+    let bestBlob = null;
+    let bestW = srcW;
+    let bestH = srcH;
+
+    for (const maxDim of dims) {
+      const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+      const w = Math.max(1, Math.round(srcW * scale));
+      const h = Math.max(1, Math.round(srcH * scale));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(decoded.src, 0, 0, w, h);
+
+      // Try lowest acceptable quality first at this resolution to avoid redundant encodes
+      const lowQ = maxDim >= 640 ? 0.28 : 0.16;
+      const minBlob = await canvasToBlob(canvas, 'image/jpeg', lowQ);
+      if (minBlob.size > maxBytes) {
+        bestBlob = minBlob;
+        bestW = w;
+        bestH = h;
+        continue;
+      }
+
+      // Binary search highest quality still <= maxBytes
+      let lo = lowQ;
+      let hi = 0.90;
+      let fitBlob = minBlob;
+      for (let i = 0; i < 7; i++) {
+        const mid = (lo + hi) / 2;
+        const b = await canvasToBlob(canvas, 'image/jpeg', mid);
+        if (b.size <= maxBytes) {
+          fitBlob = b;
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      bestBlob = fitBlob;
+      bestW = w;
+      bestH = h;
+      break;
+    }
+
+    if (!bestBlob || bestBlob.size > maxBytes) {
+      throw new Error('இந்த photo-வை 50 KB-க்குள் compress செய்ய முடியவில்லை. தெளிவான JPG/PNG photo முயற்சிக்கவும்.');
+    }
+    const dataUrl = await blobToDataUrl(bestBlob);
+    const safeBase = String(file.name || 'document').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48) || 'document';
+    return {
+      dataUrl,
+      name: `${safeBase}.jpg`,
+      type: 'image/jpeg',
+      originalBytes: file.size,
+      sizeBytes: bestBlob.size,
+      width: bestW,
+      height: bestH,
+      uploadedAt: new Date().toISOString(),
+    };
+  } finally {
+    decoded.close();
+  }
+}
