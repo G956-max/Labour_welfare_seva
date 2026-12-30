@@ -1,7 +1,7 @@
 // Users: Admin creates Managers & Employees; Manager creates Employees.
 // Exact same rich onboarding form for both: Name, Photo, 12-digit Aadhaar,
 // Signature (draw on canvas or upload), Personal/Contact/Bank details, and Login credentials.
-import { $, $$, html, raw, fmtDate, fmtDateTime, formData, initials } from '../util.js';
+import { $, $$, html, raw, fmtDate, fmtDateTime, formData, initials, fmtBytes, fmtMB, compressImageTo50KB } from '../util.js';
 import { role, can } from '../store.js';
 import { icon, toast, openDrawer, closeDrawer, emptyState, field, select } from '../ui.js';
 import { go, refresh } from '../nav.js';
@@ -81,7 +81,7 @@ export async function render(el) {
       <td class="mono">${u.username}</td>
       <td class="mono muted">${maskAadhaar(u.aadhaar)}</td>
       <td class="mono muted">${u.mobile || '—'}</td>
-      <td><div class="row gap"><span class="chip ${u.photo ? 'good' : ''}" title="Photo">${u.photo ? 'Photo ✓' : 'No Photo'}</span><span class="chip ${u.signature ? 'good' : ''}" title="Signature">${u.signature ? 'Sign ✓' : 'No Sign'}</span></div></td>
+      <td><div class="row gap"><span class="chip ${u.photo ? 'good' : ''}" title="Photo">${u.photo ? 'Photo ✓' : 'No Photo'}</span><span class="chip ${u.signature ? 'good' : ''}" title="Signature">${u.signature ? 'Sign ✓' : 'No Sign'}</span><span class="chip ${u.details?.aadhaarPhoto ? 'good' : ''}" title="Aadhaar Photo">${u.details?.aadhaarPhoto ? 'Aadhaar ✓' : 'No Aadhaar'}</span></div></td>
       <td>${roleChip(u.role)}</td><td class="muted">${u.created_by_name || '—'}</td>
       <td>${u.active ? html`<span class="chip good">Active</span>` : html`<span class="chip bad">முடக்கப்பட்டது</span>`}</td>
       <td class="end"><div class="row gap end">
@@ -129,6 +129,18 @@ function openProfile(u, me) {
         <div><span>IFSC</span><b class="mono">${det.ifsc || '—'}</b></div>
       </div>` : ''}
     ${det.notes ? html`<div class="sec">குறிப்பு</div><div class="note mt">${det.notes}</div>` : ''}
+    <div class="sec mt">Aadhaar Photo</div>
+    ${det.aadhaarPhoto ? html`<div class="staff-aadhaar-prev mt">
+      <button type="button" class="doc-thumb lg" id="pf-aa-img-btn" title="பெரிதாகப் பார்க்க"><img src="${det.aadhaarPhoto}" alt="Aadhaar Photo"></button>
+      <div class="doc-meta">
+        <div class="doc-fname">${det.aadhaarPhotoName || 'aadhaar.jpg'}</div>
+        <span class="doc-status ok">${det.aadhaarPhotoOrigBytes ? `அசல்: ${fmtMB(Number(det.aadhaarPhotoOrigBytes))} → ` : ''}${det.aadhaarPhotoBytes ? fmtBytes(Number(det.aadhaarPhotoBytes)) : '≤ 50 KB'} ✓</span>
+        <div class="row gap">
+          <button type="button" class="btn sm" id="pf-aa-view">${icon('eye')} View</button>
+          <a class="btn sm" href="${det.aadhaarPhoto}" download="${String(u.name || 'staff').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'staff'}-aadhaar.jpg">${icon('download')} Save</a>
+        </div>
+      </div>
+    </div>` : html`<div class="sig-preview-lg mt"><span class="muted">Aadhaar photo சேர்க்கப்படவில்லை</span></div>`}
     <div class="sec mt">கையொப்பம் · Signature</div>
     <div class="sig-preview-lg mt">${u.signature ? html`<img src="${u.signature}" alt="Signature">` : html`<span class="muted">கையொப்பம் சேர்க்கப்படவில்லை</span>`}</div>
     <div class="form-foot mt">
@@ -144,6 +156,31 @@ function openProfile(u, me) {
   };
   if ($('#pf-chart', d)) $('#pf-chart', d).onclick = () => { closeDrawer(); go('analytics', { employee: u.name }); };
   if ($('#pf-edit', d)) $('#pf-edit', d).onclick = () => editForm(u);
+  const showAaPhoto = () => openAadhaarPreview(`${u.name} — Aadhaar Photo`, det);
+  if ($('#pf-aa-img-btn', d)) $('#pf-aa-img-btn', d).onclick = showAaPhoto;
+  if ($('#pf-aa-view', d)) $('#pf-aa-view', d).onclick = showAaPhoto;
+}
+
+function openAadhaarPreview(title, det) {
+  if (!det || !det.aadhaarPhoto) return;
+  const m = $('#modal');
+  const dlName = `${String(det.aadhaarPhotoName || 'aadhaar.jpg').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'aadhaar'}.jpg`;
+  m.innerHTML = String(html`<div class="modal-card doc-modal-card">
+    <div class="row between mb-sm">
+      <div><b>${title}</b><div class="muted">${det.aadhaarPhotoName || 'aadhaar.jpg'}${det.aadhaarPhotoBytes ? ` · ${fmtBytes(Number(det.aadhaarPhotoBytes))}` : ''}${det.aadhaarPhotoOrigBytes ? ` (அசல்: ${fmtMB(Number(det.aadhaarPhotoOrigBytes))})` : ''}</div></div>
+      <button type="button" class="icon-btn" data-doc-close title="Close">${icon('x')}</button>
+    </div>
+    <div class="doc-modal-body"><img src="${det.aadhaarPhoto}" alt="${title}"></div>
+    <div class="row end gap mt">
+      <a class="btn" href="${det.aadhaarPhoto}" download="${dlName}">${icon('download')} Download</a>
+      <button type="button" class="btn primary" data-doc-close>மூடு</button>
+    </div>
+  </div>`);
+  m.classList.add('show');
+  const done = () => { m.classList.remove('show'); m.innerHTML = ''; };
+  $$('[data-doc-close]', m).forEach((b) => { b.onclick = done; });
+  m.onclick = (e) => { if (e.target === m) done(); };
+  m.onkeydown = (e) => { if (e.key === 'Escape') done(); };
 }
 
 function bindAadhaarDigits(form) {
@@ -152,7 +189,22 @@ function bindAadhaarDigits(form) {
   inp.oninput = () => { inp.value = inp.value.replace(/\D/g, '').slice(0, 12); };
 }
 
-function mediaBlock(photo, signature) {
+function aadhaarInfoHtml(st) {
+  if (!st.aadhaarPhoto) return html`<small class="muted">Aadhaar அட்டை photo — தானாக ≤ 50 KB ஆகும் (JPG/PNG/WebP)</small>`;
+  const fname = st.aadhaarPhotoName || 'aadhaar.jpg';
+  const orig = st.aadhaarPhotoOrigBytes ? fmtMB(Number(st.aadhaarPhotoOrigBytes)) : '';
+  const comp = st.aadhaarPhotoBytes ? fmtBytes(Number(st.aadhaarPhotoBytes)) : '≤ 50 KB';
+  return html`<div class="doc-fname" title="${fname}">${fname}</div>
+    <div class="doc-sizes">${orig ? html`<span class="doc-orig">அசல்: <b>${orig}</b></span><span class="doc-arrow">→</span>` : ''}<span class="doc-status ok"><b>${comp}</b> (≤ 50 KB) ✓</span></div>`;
+}
+
+function mediaBlock(photo, signature, aadhaarDet = {}) {
+  const aaSt = {
+    aadhaarPhoto: aadhaarDet.aadhaarPhoto || '',
+    aadhaarPhotoName: aadhaarDet.aadhaarPhotoName || '',
+    aadhaarPhotoOrigBytes: aadhaarDet.aadhaarPhotoOrigBytes || '',
+    aadhaarPhotoBytes: aadhaarDet.aadhaarPhotoBytes || '',
+  };
   return html`
     <div class="media-grid">
       <div class="media-card">
@@ -187,15 +239,47 @@ function mediaBlock(photo, signature) {
           </div>
         </div>
       </div>
+
+      <div class="media-card media-card-wide ${aaSt.aadhaarPhoto ? 'has-doc' : ''}" id="aa-card">
+        <span class="fld-lbl">Aadhaar Photo (ஆதார் அட்டை புகைப்படம்)</span>
+        <div class="doc-row">
+          <button type="button" class="doc-thumb lg" id="aa-prev" title="Aadhaar Photo">
+            ${aaSt.aadhaarPhoto ? html`<img src="${aaSt.aadhaarPhoto}" alt="Aadhaar Photo">` : html`<span class="muted">Aadhaar</span>`}
+          </button>
+          <div class="doc-meta">
+            <div class="doc-info" id="aa-info">${aadhaarInfoHtml(aaSt)}</div>
+            <div class="row gap doc-actions">
+              <button type="button" class="btn sm ${aaSt.aadhaarPhoto ? '' : 'primary'}" id="aa-pick">${icon('plus')} ${aaSt.aadhaarPhoto ? 'Change Aadhaar' : 'Upload Aadhaar'}</button>
+              <input type="file" class="sr-only" id="aa-file" accept="image/*,.jpg,.jpeg,.png,.webp,.bmp,.gif,.heic,.heif,.jfif" tabindex="-1">
+              <button type="button" class="btn sm ghost danger" id="aa-rm" ${raw(aaSt.aadhaarPhoto ? '' : 'hidden')}>நீக்கு</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>`;
 }
 
 function bindMedia(root, initial = {}) {
-  const state = { photo: initial.photo || '', signature: initial.signature || '' };
+  const det = initial.details || {};
+  const state = {
+    photo: initial.photo || '',
+    signature: initial.signature || '',
+    aadhaarPhoto: det.aadhaarPhoto || '',
+    aadhaarPhotoName: det.aadhaarPhotoName || '',
+    aadhaarPhotoOrigBytes: det.aadhaarPhotoOrigBytes || '',
+    aadhaarPhotoBytes: det.aadhaarPhotoBytes || '',
+    busy: false,
+  };
   const phPrev = $('#ph-prev', root);
   const phRm = $('#ph-rm', root);
   const sgPrev = $('#sg-prev', root);
   const sgRm = $('#sg-rm', root);
+  const aaCard = $('#aa-card', root);
+  const aaPrev = $('#aa-prev', root);
+  const aaInfo = $('#aa-info', root);
+  const aaPick = $('#aa-pick', root);
+  const aaFile = $('#aa-file', root);
+  const aaRm = $('#aa-rm', root);
   const drawWrap = $('#sg-pad-wrap', root);
   const canvas = $('#sg-canvas', root);
   const ctx = canvas.getContext('2d');
@@ -208,6 +292,51 @@ function bindMedia(root, initial = {}) {
     sgPrev.innerHTML = state.signature ? `<img src="${state.signature}" alt="Signature">` : '<span class="muted">Signature</span>';
     sgRm.hidden = !state.signature;
   };
+  const drawAadhaar = () => {
+    if (aaCard) aaCard.classList.toggle('has-doc', !!state.aadhaarPhoto);
+    if (aaPrev) aaPrev.innerHTML = state.aadhaarPhoto ? String(html`<img src="${state.aadhaarPhoto}" alt="Aadhaar Photo">`) : '<span class="muted">Aadhaar</span>';
+    if (aaInfo) aaInfo.innerHTML = String(aadhaarInfoHtml(state));
+    if (aaPick) {
+      aaPick.className = `btn sm ${state.aadhaarPhoto ? '' : 'primary'}`;
+      aaPick.innerHTML = String(html`${icon('plus')} ${state.aadhaarPhoto ? 'Change Aadhaar' : 'Upload Aadhaar'}`);
+    }
+    if (aaRm) aaRm.hidden = !state.aadhaarPhoto;
+  };
+  if (aaPick && aaFile) {
+    const openPicker = () => { aaFile.value = ''; aaFile.click(); };
+    aaPick.onclick = openPicker;
+    aaPrev.onclick = () => { if (state.aadhaarPhoto) openAadhaarPreview('Aadhaar Photo', state); else openPicker(); };
+    aaRm.onclick = () => {
+      state.aadhaarPhoto = '';
+      state.aadhaarPhotoName = '';
+      state.aadhaarPhotoOrigBytes = '';
+      state.aadhaarPhotoBytes = '';
+      drawAadhaar();
+    };
+    aaFile.onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      state.busy = true;
+      aaPick.disabled = true;
+      aaInfo.innerHTML = String(html`<div class="doc-fname" title="${file.name}">${file.name}</div><span class="doc-status busy">அசல்: <b>${fmtMB(file.size)}</b> → 50 KB-க்குள் மாற்றுகிறது…</span>`);
+      try {
+        const res = await compressImageTo50KB(file);
+        state.aadhaarPhoto = res.dataUrl;
+        state.aadhaarPhotoName = res.originalName || res.name;
+        state.aadhaarPhotoOrigBytes = String(res.originalBytes);
+        state.aadhaarPhotoBytes = String(res.sizeBytes);
+        drawAadhaar();
+        toast(`Aadhaar Photo: ${fmtMB(res.originalBytes)} → ${fmtBytes(res.sizeBytes)} ✓`);
+      } catch (err) {
+        aaInfo.innerHTML = String(html`<div class="doc-fname" title="${file.name}">${file.name}</div><span class="doc-status err">${err.message || 'Upload தோல்வி'}</span>`);
+        toast(err.message || 'Upload தோல்வி', 'err');
+      } finally {
+        state.busy = false;
+        aaPick.disabled = false;
+        e.target.value = '';
+      }
+    };
+  }
 
   $('#ph-file', root).onchange = async (e) => {
     const file = e.target.files?.[0];
@@ -318,12 +447,12 @@ function detailsFields(u = {}) {
 
 function userForm(r) {
   const d = openDrawer(`புதிய ${ROLE_LABEL[r]}`, html`<form class="form" id="u-form" autocomplete="off">
-    <div class="sec">1 · அடையாளம், Photo &amp; Signature</div>
+    <div class="sec">1 · அடையாளம், Photo, Aadhaar Photo &amp; Signature</div>
     <div class="cols2">
       ${field('பெயர் / Full name', 'name', '', { required: true, attrs: 'autofocus' })}
       ${field('Aadhaar எண் (12 இலக்கம்)', 'aadhaar', '', { required: true, attrs: 'inputmode="numeric" maxlength="12" pattern="\\d{12}" autocomplete="off"', placeholder: '123456789012' })}
     </div>
-    ${mediaBlock('', '')}
+    ${mediaBlock('', '', {})}
     ${detailsFields({})}
 
     <div class="sec">4 · Login கணக்கு</div>
@@ -342,8 +471,18 @@ function userForm(r) {
   form.querySelector('[data-cancel]').onclick = closeDrawer;
   form.onsubmit = async (e) => {
     e.preventDefault();
+    if (media.busy) { toast('Aadhaar photo 50 KB-ஆக மாற்றப்பட்டு வருகிறது — காத்திருக்கவும்', 'err'); return; }
     const v = formData(form);
     if (v.password !== v.password2) { toast('இரண்டு password-உம் ஒன்றாக இல்லை', 'err'); return; }
+    const details = {
+      ...pickDetails(v),
+      ...(media.aadhaarPhoto ? {
+        aadhaarPhoto: media.aadhaarPhoto,
+        aadhaarPhotoName: media.aadhaarPhotoName,
+        aadhaarPhotoOrigBytes: media.aadhaarPhotoOrigBytes,
+        aadhaarPhotoBytes: media.aadhaarPhotoBytes,
+      } : {}),
+    };
     try {
       await window.desk.createUser({
         name: v.name,
@@ -354,7 +493,7 @@ function userForm(r) {
         address: v.address,
         photo: media.photo || null,
         signature: media.signature || null,
-        details: pickDetails(v),
+        details,
         username: v.username,
         password: v.password,
         role: r,
@@ -368,12 +507,12 @@ function userForm(r) {
 function editForm(u) {
   const d = openDrawer(`${u.name} — ${ROLE_LABEL[u.role]}`, html`<form class="form" id="ue-form" autocomplete="off">
     <div class="fld"><span>Username</span><code class="mono">${u.username}</code></div>
-    <div class="sec">1 · அடையாளம், Photo &amp; Signature</div>
+    <div class="sec">1 · அடையாளம், Photo, Aadhaar Photo &amp; Signature</div>
     <div class="cols2">
       ${field('பெயர்', 'name', u.name, { required: true })}
       ${field('Aadhaar எண் (12 இலக்கம்)', 'aadhaar', u.aadhaar || '', { attrs: 'inputmode="numeric" maxlength="12" pattern="\\d{12}" autocomplete="off"', placeholder: '123456789012' })}
     </div>
-    ${mediaBlock(u.photo || '', u.signature || '')}
+    ${mediaBlock(u.photo || '', u.signature || '', u.details || {})}
     ${detailsFields(u)}
     <div class="sec">4 · கணக்கு / Password</div>
     ${field('புதிய password (மாற்ற மட்டும்)', 'password', '', { type: 'password', attrs: 'minlength="6" autocomplete="new-password"', hint: 'காலியாக விட்டால் மாறாது. மாற்றினால் அவர் மீண்டும் login செய்ய வேண்டும்.' })}
@@ -381,11 +520,21 @@ function editForm(u) {
     <div class="form-foot"><button type="button" class="btn ghost" data-cancel>ரத்து</button><button class="btn primary">சேமி</button></div></form>`, { wide: true });
   const form = $('#ue-form', d);
   bindAadhaarDigits(form);
-  const media = bindMedia(form, { photo: u.photo || '', signature: u.signature || '' });
+  const media = bindMedia(form, { photo: u.photo || '', signature: u.signature || '', details: u.details || {} });
   form.querySelector('[data-cancel]').onclick = closeDrawer;
   form.onsubmit = async (e) => {
     e.preventDefault();
+    if (media.busy) { toast('Aadhaar photo 50 KB-ஆக மாற்றப்பட்டு வருகிறது — காத்திருக்கவும்', 'err'); return; }
     const v = formData(form);
+    const details = {
+      ...pickDetails(v),
+      ...(media.aadhaarPhoto ? {
+        aadhaarPhoto: media.aadhaarPhoto,
+        aadhaarPhotoName: media.aadhaarPhotoName,
+        aadhaarPhotoOrigBytes: media.aadhaarPhotoOrigBytes,
+        aadhaarPhotoBytes: media.aadhaarPhotoBytes,
+      } : {}),
+    };
     const patch = {
       name: v.name,
       aadhaar: v.aadhaar,
@@ -395,7 +544,7 @@ function editForm(u) {
       address: v.address,
       photo: media.photo || null,
       signature: media.signature || null,
-      details: pickDetails(v),
+      details,
       active: v.active,
     };
     if (v.password) patch.password = v.password;

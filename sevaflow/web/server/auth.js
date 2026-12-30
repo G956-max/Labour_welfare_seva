@@ -73,13 +73,32 @@ function validateImageDataUrl(v, { label = 'Image', maxLen = 450000 } = {}) {
   }
   return null;
 }
-const DETAIL_KEYS = ['altMobile', 'email', 'guardian', 'district', 'taluk', 'pincode', 'qualification', 'joiningDate', 'bankName', 'accNo', 'ifsc', 'notes'];
+const AADHAAR_PHOTO_MAX_BYTES = 50 * 1024;
+function validateAadhaarPhoto(v) {
+  if (!v) return null;
+  if (typeof v !== 'string') return 'Aadhaar Photo சரியாக இல்லை';
+  if (v.length > 72000) return 'Aadhaar Photo 50 KB-க்குள் இருக்க வேண்டும்';
+  const m = /^data:image\/(?:png|jpeg|jpg|webp);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(v);
+  if (!m) return 'Aadhaar Photo: PNG, JPG அல்லது WebP மட்டும் அனுமதி';
+  const buf = Buffer.from(m[1], 'base64');
+  if (!buf.length || buf.length > AADHAAR_PHOTO_MAX_BYTES) {
+    return 'Aadhaar Photo 50 KB-க்குள் இருக்க வேண்டும்';
+  }
+  return null;
+}
+const DETAIL_KEYS = ['altMobile', 'email', 'guardian', 'district', 'taluk', 'pincode', 'qualification', 'joiningDate', 'bankName', 'accNo', 'ifsc', 'notes', 'aadhaarPhoto', 'aadhaarPhotoName', 'aadhaarPhotoOrigBytes', 'aadhaarPhotoBytes'];
 function sanitizeDetails(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object') return out;
   for (const k of DETAIL_KEYS) {
     if (raw[k] !== undefined && raw[k] !== null) {
-      const s = String(raw[k]).trim().slice(0, k === 'notes' ? 500 : 120);
+      if (k === 'aadhaarPhoto') {
+        const s = String(raw[k]).trim();
+        if (s && !validateAadhaarPhoto(s)) out[k] = s;
+        continue;
+      }
+      const limit = k === 'notes' ? 500 : 120;
+      const s = String(raw[k]).trim().slice(0, limit);
       if (s) out[k] = s;
     }
   }
@@ -173,7 +192,7 @@ async function ensureStandardAdmin(r) {
 
 module.exports = {
   ROLES, ADMIN_USERNAME, ADMIN_PASSWORD, ADMIN_NAME, isStandardAdmin, timingSafeStrEq, ensureStandardAdmin,
-  hashPassword, verifyPassword, DUMMY, validatePassword, validateUsername, normalizeAadhaar, verhoeffValid, validateAadhaar, validateImageDataUrl, sanitizeDetails,
+  hashPassword, verifyPassword, DUMMY, validatePassword, validateUsername, normalizeAadhaar, verhoeffValid, validateAadhaar, validateImageDataUrl, validateAadhaarPhoto, sanitizeDetails,
   createSession, sessionUser, destroySession,
   throttleKey, isLocked, noteFail, clearFails, requireAuth, requireRole, canManage,
 };

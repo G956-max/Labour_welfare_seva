@@ -85,7 +85,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
         )
         assert chpw.status_code == 403
 
-        # Admin creates Manager with Aadhaar, Photo, Signature & details
+        # Admin creates Manager with Aadhaar, Aadhaar Photo, Photo, Signature & details
         mgr_res = tc.post(
             "/api/users",
             json={
@@ -94,7 +94,14 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
                 "mobile": "9876543210",
                 "photo": TINY_PNG,
                 "signature": TINY_PNG,
-                "details": {"district": "Tiruppur", "qualification": "B.Com"},
+                "details": {
+                    "district": "Tiruppur",
+                    "qualification": "B.Com",
+                    "aadhaarPhoto": TINY_PNG,
+                    "aadhaarPhotoName": "ravi-aadhaar.jpg",
+                    "aadhaarPhotoOrigBytes": "2500000",
+                    "aadhaarPhotoBytes": "68",
+                },
                 "username": "ravi.mgr",
                 "password": "mgrPassword1",
                 "role": "manager",
@@ -102,6 +109,28 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             headers=CSRF,
         )
         assert mgr_res.status_code == 200
+        listed_mgr = next(
+            u for u in tc.get("/api/users").json()["users"] if u["username"] == "ravi.mgr"
+        )
+        assert listed_mgr["details"]["aadhaarPhoto"] == TINY_PNG
+        assert listed_mgr["details"]["aadhaarPhotoName"] == "ravi-aadhaar.jpg"
+
+        # Oversized staff Aadhaar photo (>50 KB) must be rejected with 400
+        assert (
+            tc.post(
+                "/api/users",
+                json={
+                    "name": "Bad Photo Staff",
+                    "aadhaar": "987654321098",
+                    "details": {"aadhaarPhoto": OVERSIZED_DOC_URL},
+                    "username": "bad.photo",
+                    "password": "mgrPassword1",
+                    "role": "employee",
+                },
+                headers=CSRF,
+            ).status_code
+            == 400
+        )
 
         # Incomplete new customer must be rejected with 400
         assert (

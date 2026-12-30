@@ -26,6 +26,7 @@ from app.core.security import (
     sanitize_details,
     timing_safe_eq,
     validate_aadhaar,
+    validate_aadhaar_photo,
     validate_image_data_url,
     validate_password,
     validate_username,
@@ -374,11 +375,14 @@ async def create_user(request: Request, db: Session = Depends(get_db)) -> JSONRe
     password = body.get("password")
     photo = body.get("photo")
     signature = body.get("signature")
+    raw_details = body.get("details")
+    aadhaar_photo = raw_details.get("aadhaarPhoto") if isinstance(raw_details, dict) else None
     val_err = (
         ("Name is required." if not name else None)
         or validate_aadhaar(clean_aadhaar, required=True)
         or validate_image_data_url(photo, label="Photo", max_len=450000)
         or validate_image_data_url(signature, label="Signature", max_len=300000)
+        or validate_aadhaar_photo(aadhaar_photo)
         or validate_username(username)
         or validate_password(password)
     )
@@ -477,7 +481,12 @@ async def update_user(
     if "address" in body:
         target.address = str(body.get("address") or "").strip()[:400] or None
     if "details" in body:
-        target.details = json.dumps(sanitize_details(body.get("details")))
+        raw_details = body.get("details")
+        if isinstance(raw_details, dict) and "aadhaarPhoto" in raw_details:
+            ap_err = validate_aadhaar_photo(raw_details.get("aadhaarPhoto"))
+            if ap_err:
+                return _err(400, ap_err)
+        target.details = json.dumps(sanitize_details(raw_details))
 
     kill = False
     if body.get("password"):

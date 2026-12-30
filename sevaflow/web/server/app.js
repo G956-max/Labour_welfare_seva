@@ -625,6 +625,7 @@ function createApp({ serveStatic = true } = {}) {
       || A.validateAadhaar(cleanAadhaar, { required: true })
       || A.validateImageDataUrl(photo, { label: 'Photo', maxLen: 450000 })
       || A.validateImageDataUrl(signature, { label: 'Signature', maxLen: 300000 })
+      || A.validateAadhaarPhoto(details && typeof details === 'object' ? details.aadhaarPhoto : null)
       || A.validateUsername(username)
       || A.validatePassword(password);
     if (err) return res.status(400).json({ error: err });
@@ -659,7 +660,8 @@ function createApp({ serveStatic = true } = {}) {
     const pwErr = password ? A.validatePassword(password) : null;
     if (pwErr) return res.status(400).json({ error: pwErr });
     const imgErr = (photo !== undefined ? A.validateImageDataUrl(photo, { label: 'Photo', maxLen: 450000 }) : null)
-      || (signature !== undefined ? A.validateImageDataUrl(signature, { label: 'Signature', maxLen: 300000 }) : null);
+      || (signature !== undefined ? A.validateImageDataUrl(signature, { label: 'Signature', maxLen: 300000 }) : null)
+      || (details && typeof details === 'object' && details.aadhaarPhoto !== undefined ? A.validateAadhaarPhoto(details.aadhaarPhoto) : null);
     if (imgErr) return res.status(400).json({ error: imgErr });
     const f = {};
     if (name !== undefined) f.name = String(name).trim();

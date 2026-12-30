@@ -201,6 +201,10 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 .note.warn { background: var(--warn-2); border-color: var(--warn); } .note.good { background: var(--good-2); border-color: var(--good); } .note.bad { background: var(--bad-2); border-color: var(--bad); }
 .media-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .media-card { background: var(--paper-2); border: 1px solid var(--line); border-radius: 10px; padding: 11px; display: flex; flex-direction: column; gap: 8px; }
+.media-card-wide { grid-column: 1 / -1; }
+.media-card.has-doc { border-color: var(--good); }
+.doc-thumb.lg { width: 120px; height: 78px; }
+.staff-aadhaar-prev { display: flex; gap: 14px; align-items: center; padding: 11px; background: var(--paper-2); border: 1px solid var(--line); border-radius: 10px; flex-wrap: wrap; }
 .fld-lbl { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 .media-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .media-btns { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }

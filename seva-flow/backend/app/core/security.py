@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import re
@@ -34,6 +35,10 @@ DETAIL_KEYS = (
     "accNo",
     "ifsc",
     "notes",
+    "aadhaarPhoto",
+    "aadhaarPhotoName",
+    "aadhaarPhotoOrigBytes",
+    "aadhaarPhotoBytes",
 )
 
 _VERHOEFF_D = (
@@ -153,6 +158,31 @@ def validate_image_data_url(
     return None
 
 
+_AADHAAR_PHOTO_MAX_BYTES = 50 * 1024
+_AADHAAR_PHOTO_RE = re.compile(
+    r"^data:image/(?:png|jpeg|jpg|webp);base64,([A-Za-z0-9+/]+={0,2})$", re.IGNORECASE
+)
+
+
+def validate_aadhaar_photo(value: object) -> str | None:
+    if not value:
+        return None
+    if not isinstance(value, str):
+        return "Invalid Aadhaar Photo."
+    if len(value) > 72000:
+        return "Aadhaar Photo must be 50 KB or smaller."
+    match = _AADHAAR_PHOTO_RE.match(value)
+    if match is None:
+        return "Aadhaar Photo must be PNG, JPG, or WebP base64 data URL."
+    try:
+        raw = base64.b64decode(match.group(1), validate=True)
+    except (ValueError, binascii.Error):
+        return "Invalid Aadhaar Photo base64 data."
+    if not raw or len(raw) > _AADHAAR_PHOTO_MAX_BYTES:
+        return "Aadhaar Photo must be 50 KB or smaller."
+    return None
+
+
 def sanitize_details(raw: Any) -> dict[str, str]:
     out: dict[str, str] = {}
     if not isinstance(raw, dict):
@@ -160,6 +190,11 @@ def sanitize_details(raw: Any) -> dict[str, str]:
     for key in DETAIL_KEYS:
         val = raw.get(key)
         if val is not None:
+            if key == "aadhaarPhoto":
+                cleaned = str(val).strip()
+                if cleaned and validate_aadhaar_photo(cleaned) is None:
+                    out[key] = cleaned
+                continue
             limit = 500 if key == "notes" else 120
             cleaned = str(val).strip()[:limit]
             if cleaned:
