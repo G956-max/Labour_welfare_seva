@@ -1,4 +1,4 @@
-import { $, $$, html, raw, fmtDate, fmtDateTime, ageFrom, initials, maskMobile, copyText, formData, debounce, uid, money, fmtBytes, fmtMB, compressImageTo50KB } from '../util.js?v=4';
+import { $, $$, html, raw, fmtDate, fmtDateTime, ageFrom, initials, maskMobile, copyText, formData, debounce, uid, money, fmtBytes, fmtMB, compressImageTo50KB } from '../util.js';
 import {
   store, S, getCustomer, saveCustomer, deleteCustomer, searchCustomers, findByMobile, addNote, persist, flush,
   academicYear, ayLabel, currentStd, stdLabel, cardState, suggestionsFor, memberRuleCheck, workerCheck, RELATIONS, addManualReminder, can,

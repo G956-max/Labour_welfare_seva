@@ -6,7 +6,8 @@ export const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (v) => (v == null ? '' : String(v)).replace(/[&<>"']/g, (c) => ESC[c]);
 
-class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
+const RAW_MARK = Symbol.for('lws.raw');
+class Raw { constructor(s) { this.s = s; this[RAW_MARK] = true; } toString() { return this.s; } }
 export const raw = (s) => new Raw(s);
 
 // Tagged template: escapes interpolations unless wrapped with raw(); arrays are joined.
@@ -19,7 +20,7 @@ export function html(strings, ...vals) {
   return raw(out);
 }
 function fmtVal(v) {
-  if (v instanceof Raw) return v.s;
+  if (v && v[RAW_MARK]) return v.s;
   if (Array.isArray(v)) return v.map(fmtVal).join('');
   if (v === false || v == null) return '';
   return esc(v);

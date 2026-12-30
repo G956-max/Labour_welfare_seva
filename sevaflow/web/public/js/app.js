@@ -1,10 +1,10 @@
 // App shell: navigation, global search palette, keyboard shortcuts.
-import { $, $$, html, esc, debounce, maskMobile } from './util.js?v=4';
-import desk from './web-bridge.js?v=4';
+import { $, $$, html, esc, debounce, maskMobile } from './util.js';
+import desk from './web-bridge.js';
 import { store, loadStore, S, searchCustomers, computeReminders, persist, flush, can, applyRemote } from './store.js';
 import { icon, closeDrawer, drawerOpen, toast } from './ui.js';
 import * as dashboard from './views/dashboard.js';
-import * as customers from './views/customers.js?v=4';
+import * as customers from './views/customers.js';
 import * as applications from './views/applications.js';
 import * as reminders from './views/reminders.js';
 import * as camp from './views/camp.js';
