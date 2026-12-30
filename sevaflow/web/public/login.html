@@ -8,7 +8,10 @@
     content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'">
   <title>Login — Labour Welfare Seva</title>
   <link rel="icon" href="/icon.png">
-  <link rel="stylesheet" href="/login.css?v=4">
+  <link rel="preload" as="image" href="/workers-hero.jpg?v=5">
+  <link rel="preload" as="image" href="/workers-hero-mid.jpg?v=5">
+  <link rel="preload" as="image" href="/workers-hero-wave.jpg?v=5">
+  <link rel="stylesheet" href="/login.css?v=5">
 </head>
 
 <body>
@@ -25,7 +28,11 @@
     <!-- Left monochrome diverse workforce hero -->
     <section class="hero" aria-label="Labour Welfare Seva overview">
       <div class="hero-media" aria-hidden="true">
-        <div class="hero-photo"></div>
+        <div class="hero-photo-stage" id="hero-stage">
+          <div class="hero-frame frame-back"></div>
+          <div class="hero-frame frame-mid"></div>
+          <div class="hero-frame frame-wave"></div>
+        </div>
         <div class="hero-rays"></div>
         <div class="hero-mist"></div>
         <div class="hero-scrim"></div>
@@ -54,6 +61,13 @@
             <span class="sub-ln">Empowering Workers,</span>
             <span class="sub-ln">Building a <strong>Better Tomorrow</strong></span>
           </p>
+          <button type="button" class="replay-chip" id="replay-hero" title="Replay turn &amp; wave greeting animation">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+              <path d="M3 3v5h5"/>
+            </svg>
+            <span>Replay</span>
+          </button>
         </div>
       </div>
     </section>
@@ -180,7 +194,7 @@
       </div>
     </section>
   </main>
-  <script type="module" src="/js/login.js?v=4"></script>
+  <script type="module" src="/js/login.js?v=5"></script>
 </body>
 
 </html>

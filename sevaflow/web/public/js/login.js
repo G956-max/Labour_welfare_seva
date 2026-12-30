@@ -51,6 +51,17 @@ async function post(url, body) {
     forgotBtn.onclick = () => { forgotBox.hidden = !forgotBox.hidden; };
   }
 
+  const replayBtn = $('#replay-hero');
+  const heroStage = $('#hero-stage');
+  if (replayBtn && heroStage) {
+    replayBtn.onclick = () => {
+      heroStage.classList.add('is-reset');
+      // Force layout reflow so CSS keyframe sequence restarts cleanly from back view
+      void heroStage.offsetWidth;
+      heroStage.classList.remove('is-reset');
+    };
+  }
+
   $('#login-form').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;

@@ -72,24 +72,75 @@ body {
   background: linear-gradient(180deg, #161719 0%, #242527 42%, #323336 100%);
 }
 
-/* Sized so ALL 7 workers and the FULL tower crane remain visible left of the curved edge */
-.hero-photo {
+/* Pixel-locked 3-frame stage: Back view -> Mid-turn -> Front smiling & waving.
+   Parent stage handles subtle Ken Burns so building & crane stay aligned across crossfades. */
+.hero-photo-stage {
   position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
   width: 96%;
-  background-color: transparent;
-  background-image: url("/workers-hero.jpg?v=4");
-  background-size: 98% auto;
-  background-position: left bottom;
-  background-repeat: no-repeat;
-  filter: grayscale(100%);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%);
   mask-image: linear-gradient(to bottom, transparent 0%, #000 22%);
   transform-origin: 48% 84%;
   will-change: transform;
   animation: heroKenBurns 24s ease-in-out infinite alternate;
+}
+
+.hero-frame {
+  position: absolute;
+  inset: 0;
+  background-color: transparent;
+  background-size: 98% auto;
+  background-position: left bottom;
+  background-repeat: no-repeat;
+  filter: grayscale(100%);
+  will-change: opacity;
+}
+
+.frame-back {
+  background-image: url("/workers-hero.jpg?v=5");
+  opacity: 1;
+  animation: frameBackSeq 3.8s ease-in-out 0.15s forwards;
+}
+
+.frame-mid {
+  background-image: url("/workers-hero-mid.jpg?v=5");
+  opacity: 0;
+  animation: frameMidSeq 3.8s ease-in-out 0.15s forwards;
+}
+
+.frame-wave {
+  background-image: url("/workers-hero-wave.jpg?v=5");
+  opacity: 0;
+  animation: frameWaveSeq 3.8s ease-in-out 0.15s forwards;
+}
+
+.hero-photo-stage.is-reset .hero-frame {
+  animation: none !important;
+}
+
+.replay-chip {
+  margin-top: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(17, 18, 20, 0.56);
+  backdrop-filter: blur(6px);
+  color: rgba(248, 250, 252, 0.9);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.replay-chip:hover {
+  background: rgba(255, 118, 0, 0.85);
+  border-color: rgba(255, 118, 0, 0.9);
+  color: #ffffff;
 }
 
 /* Subtle monochrome daylight sweep across tower crane */
@@ -507,6 +558,29 @@ body {
   }
 }
 
+@keyframes frameBackSeq {
+  0%   { opacity: 1; }
+  22%  { opacity: 1; }
+  44%  { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes frameMidSeq {
+  0%   { opacity: 0; }
+  20%  { opacity: 0; }
+  38%  { opacity: 1; }
+  58%  { opacity: 1; }
+  76%  { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes frameWaveSeq {
+  0%   { opacity: 0; }
+  52%  { opacity: 0; }
+  78%  { opacity: 1; }
+  100% { opacity: 1; }
+}
+
 @keyframes heroLightSweep {
   0% {
     opacity: 0.25;
@@ -575,12 +649,21 @@ body {
     clip-path: none;
   }
 
-  .hero-photo {
+  .hero-photo-stage {
     width: 100%;
-    background-size: cover;
-    background-position: 50% bottom;
     -webkit-mask-image: none;
     mask-image: none;
+  }
+
+  .hero-frame {
+    background-size: cover;
+    background-position: 50% bottom;
+  }
+
+  .replay-chip {
+    margin-top: 10px;
+    font-size: 11px;
+    padding: 4px 10px;
   }
 
   .hero-scrim {
@@ -660,13 +743,25 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
 
-  .hero-photo,
+  .hero-photo-stage,
   .hero-rays,
   .hero-mist,
   .hero-copy h1,
   .hero-bar,
   .hero-sub,
-  .auth-stage {
+  .auth-stage,
+  .frame-back,
+  .frame-mid,
+  .frame-wave {
     animation: none !important;
+  }
+
+  .frame-back,
+  .frame-mid {
+    opacity: 0 !important;
+  }
+
+  .frame-wave {
+    opacity: 1 !important;
   }
 }
