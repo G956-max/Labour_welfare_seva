@@ -230,16 +230,23 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 .r-qr img { width: 82px; height: 82px; background: #fff; border: 1px solid #ddd; padding: 2px; }
 .r-qr b, .r-qr small { display: block; color: #111; }
 @media (max-width: 680px) { .media-grid, .cols3, .doc-grid { grid-template-columns: 1fr; } }
-.doc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.doc-card { background: var(--paper-2); border: 1.5px solid var(--line); border-radius: 12px; padding: 11px; display: flex; flex-direction: column; gap: 8px; transition: border-color .15s; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.doc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.doc-card { background: var(--paper-2); border: 1.5px solid var(--line); border-radius: 12px; padding: 13px; display: flex; flex-direction: column; gap: 10px; transition: border-color .15s; }
 .doc-card.has-doc { border-color: var(--good); }
-.doc-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.doc-card-head b { font-size: 13px; color: var(--ink); }
-.doc-row { display: flex; gap: 11px; align-items: center; }
-.doc-thumb { width: 84px; height: 64px; border-radius: 8px; border: 1.5px dashed var(--line-2); background: var(--paper); padding: 0; display: grid; place-items: center; overflow: hidden; flex: none; cursor: pointer; font-size: 11.5px; }
+.doc-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; border-bottom: 1px dashed var(--line); padding-bottom: 6px; }
+.doc-card-head b { font-size: 13.5px; color: var(--ink); }
+.doc-row { display: flex; gap: 12px; align-items: flex-start; }
+.doc-thumb { width: 88px; height: 68px; border-radius: 8px; border: 1.5px dashed var(--line-2); background: var(--paper); padding: 0; display: grid; place-items: center; overflow: hidden; flex: none; cursor: pointer; font-size: 11.5px; }
 .doc-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .doc-thumb:disabled { cursor: default; opacity: .7; }
-.doc-meta { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.doc-meta { display: flex; flex-direction: column; gap: 8px; min-width: 0; flex: 1; }
+.doc-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.doc-fname { font-size: 12.5px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.doc-sizes { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; font-size: 11.5px; }
+.doc-orig { color: var(--ink-2); }
+.doc-arrow { color: var(--ink-3); }
+.doc-actions { flex-wrap: wrap; }
 .doc-status { font-size: 11.5px; color: var(--ink-3); word-break: break-word; }
 .doc-status.ok { color: var(--good); font-weight: 600; }
 .doc-status.busy { color: var(--teal); font-weight: 600; }
@@ -247,6 +254,9 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 .doc-modal-card { max-width: 720px; width: min(94vw, 720px); }
 .doc-modal-body { background: var(--paper-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px; display: grid; place-items: center; max-height: 68vh; overflow: auto; }
 .doc-modal-body img { max-width: 100%; max-height: 64vh; object-fit: contain; border-radius: 6px; }
+.dp-pick { min-width: 240px; }
+.dp-pick select { width: 100%; }
+.wrap { flex-wrap: wrap; }
 .mb-sm { margin-bottom: 8px; }
 .form-foot { display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding-top: 10px; border-top: 1px solid var(--line); margin-top: 4px; }
 .check-row { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 13px; }

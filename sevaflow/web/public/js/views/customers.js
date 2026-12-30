@@ -1,6 +1,6 @@
-import { $, $$, html, raw, fmtDate, fmtDateTime, ageFrom, initials, maskMobile, copyText, formData, debounce, uid, money, fmtBytes, compressImageTo50KB } from '../util.js';
+import { $, $$, html, raw, fmtDate, fmtDateTime, ageFrom, initials, maskMobile, copyText, formData, debounce, uid, money, fmtBytes, fmtMB, compressImageTo50KB } from '../util.js?v=3';
 import {
-  store, S, getCustomer, saveCustomer, deleteCustomer, searchCustomers, findByMobile, addNote, persist,
+  store, S, getCustomer, saveCustomer, deleteCustomer, searchCustomers, findByMobile, addNote, persist, flush,
   academicYear, ayLabel, currentStd, stdLabel, cardState, suggestionsFor, memberRuleCheck, workerCheck, RELATIONS, addManualReminder, can,
 } from '../store.js';
 import { icon, pill, toast, openDrawer, closeDrawer, confirmBox, emptyState, field, select } from '../ui.js';
@@ -92,6 +92,155 @@ const CUSTOMER_DOCS = [
   ['passbook', 'Bank Passbook', 'வங்கி புத்தகம்'],
 ];
 
+const docFileName = (d) => (d && (d.originalName || d.name)) || 'document.jpg';
+const docCountOf = (c) => CUSTOMER_DOCS.filter(([k]) => c && c.documents && c.documents[k] && c.documents[k].dataUrl).length;
+
+function docDetailsHtml(docObj) {
+  if (!docObj || !docObj.dataUrl) {
+    return html`<span class="doc-status">Image மட்டும் (எவ்வளவு MB என்றாலும் தானாக 50 KB-க்குள் மாறும்)</span>`;
+  }
+  const orig = docObj.originalBytes ? fmtMB(docObj.originalBytes) : '';
+  return html`
+    <div class="doc-fname" title="${docFileName(docObj)}">${docFileName(docObj)}</div>
+    <div class="doc-sizes">
+      ${orig ? html`<span class="doc-orig">அசல்: <b>${orig}</b></span><span class="doc-arrow">→</span>` : ''}
+      <span class="doc-status ok"><b>${fmtBytes(docObj.sizeBytes)}</b> (≤ 50 KB) ✓</span>
+    </div>
+    ${docObj.width && docObj.height ? html`<small class="muted">${docObj.width}×${docObj.height} px · JPEG</small>` : ''}`;
+}
+
+function renderDocGrid(docsMap, { required = false, customerName = '', canDownload = false } = {}) {
+  const safeName = String(customerName || 'customer').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'customer';
+  return html`<div class="doc-grid">
+    ${CUSTOMER_DOCS.map(([k, en, ta]) => {
+      const cur = docsMap && docsMap[k] && docsMap[k].dataUrl ? docsMap[k] : null;
+      return html`<div class="doc-card ${cur ? 'has-doc' : ''}" data-doc-card="${k}">
+        <div class="doc-card-head">
+          <b>${en}${required ? raw('<b class="req">*</b>') : ''}</b>
+          <small class="muted">${ta}</small>
+        </div>
+        <div class="doc-row">
+          <button type="button" class="doc-thumb" data-doc-prev="${k}" title="${cur ? 'பெரிதாகப் பார்க்க' : `${en} upload செய்யவும்`}">
+            ${cur ? html`<img src="${cur.dataUrl}" alt="${en}">` : html`<span class="muted">Upload</span>`}
+          </button>
+          <div class="doc-meta">
+            <div class="doc-info" data-doc-info="${k}">${docDetailsHtml(cur)}</div>
+            <div class="row gap doc-actions">
+              <button type="button" class="btn sm ${cur ? '' : 'primary'}" data-doc-pick="${k}">${icon('plus')} ${cur ? 'Change' : 'Upload'}</button>
+              <input type="file" class="sr-only" data-doc-input="${k}" accept="image/*,.jpg,.jpeg,.png,.webp,.bmp,.gif,.heic,.heif,.jfif" tabindex="-1">
+              ${canDownload && cur ? html`<button type="button" class="btn sm" data-doc-view="${k}">${icon('eye')} View</button>` : ''}
+              ${canDownload && cur ? html`<a class="btn sm" data-doc-dl="${k}" href="${cur.dataUrl}" download="${safeName}-${k}.jpg">${icon('download')} Save</a>` : ''}
+              <button type="button" class="btn sm ghost danger" data-doc-rm="${k}" ${raw(cur ? '' : 'hidden')}>நீக்கு</button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    })}
+  </div>`;
+}
+
+function bindDocGrid(root, docsState, { getCustomerName, compressing, onChange, canDownload = false } = {}) {
+  const safeNameOf = () => String((getCustomerName && getCustomerName()) || 'customer').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'customer';
+  const paintCard = (k, en) => {
+    const card = root.querySelector(`[data-doc-card="${k}"]`);
+    const prev = root.querySelector(`[data-doc-prev="${k}"]`);
+    const info = root.querySelector(`[data-doc-info="${k}"]`);
+    const pick = root.querySelector(`[data-doc-pick="${k}"]`);
+    const rm = root.querySelector(`[data-doc-rm="${k}"]`);
+    const actions = root.querySelector(`[data-doc-card="${k}"] .doc-actions`);
+    const cur = docsState[k] && docsState[k].dataUrl ? docsState[k] : null;
+    card.classList.toggle('has-doc', !!cur);
+    prev.innerHTML = cur ? String(html`<img src="${cur.dataUrl}" alt="${en}">`) : '<span class="muted">Upload</span>';
+    prev.title = cur ? 'பெரிதாகப் பார்க்க' : `${en} upload செய்யவும்`;
+    info.innerHTML = String(docDetailsHtml(cur));
+    pick.className = `btn sm ${cur ? '' : 'primary'}`;
+    pick.innerHTML = String(html`${icon('plus')} ${cur ? 'Change' : 'Upload'}`);
+    rm.hidden = !cur;
+    if (canDownload && actions) {
+      let vw = actions.querySelector(`[data-doc-view="${k}"]`);
+      let dl = actions.querySelector(`[data-doc-dl="${k}"]`);
+      if (cur) {
+        if (!vw) {
+          vw = document.createElement('button');
+          vw.type = 'button'; vw.className = 'btn sm'; vw.dataset.docView = k;
+          vw.innerHTML = String(html`${icon('eye')} View`);
+          vw.onclick = () => openDocPreview(`${en}`, docsState[k], safeNameOf(), k);
+          actions.insertBefore(vw, rm);
+        }
+        if (!dl) {
+          dl = document.createElement('a');
+          dl.className = 'btn sm'; dl.dataset.docDl = k;
+          dl.innerHTML = String(html`${icon('download')} Save`);
+          actions.insertBefore(dl, rm);
+        }
+        dl.href = cur.dataUrl;
+        dl.download = `${safeNameOf()}-${k}.jpg`;
+      } else {
+        if (vw) vw.remove();
+        if (dl) dl.remove();
+      }
+    }
+  };
+
+  for (const [k, en, ta] of CUSTOMER_DOCS) {
+    const inp = root.querySelector(`[data-doc-input="${k}"]`);
+    const pick = root.querySelector(`[data-doc-pick="${k}"]`);
+    const rm = root.querySelector(`[data-doc-rm="${k}"]`);
+    const prev = root.querySelector(`[data-doc-prev="${k}"]`);
+    const info = root.querySelector(`[data-doc-info="${k}"]`);
+    const vw = root.querySelector(`[data-doc-view="${k}"]`);
+
+    const openPicker = () => { inp.value = ''; inp.click(); };
+    pick.onclick = openPicker;
+    prev.onclick = () => {
+      if (docsState[k] && docsState[k].dataUrl) openDocPreview(`${en} (${ta})`, docsState[k], safeNameOf(), k);
+      else openPicker();
+    };
+    if (vw) vw.onclick = () => openDocPreview(`${en} (${ta})`, docsState[k], safeNameOf(), k);
+    rm.onclick = async () => {
+      const oldDoc = docsState[k];
+      delete docsState[k];
+      paintCard(k, en);
+      if (onChange) {
+        const ok = await onChange(k, null, oldDoc);
+        if (ok === false) {
+          if (oldDoc) docsState[k] = oldDoc;
+          paintCard(k, en);
+        }
+      }
+    };
+    inp.onchange = async () => {
+      const file = inp.files && inp.files[0];
+      if (!file) return;
+      compressing && compressing.add(k);
+      pick.disabled = true;
+      info.innerHTML = String(html`<div class="doc-fname" title="${file.name}">${file.name}</div><span class="doc-status busy">அசல்: <b>${fmtMB(file.size)}</b> → 50 KB-க்குள் மாற்றுகிறது…</span>`);
+      try {
+        const res = await compressImageTo50KB(file);
+        const oldDoc = docsState[k];
+        docsState[k] = res;
+        paintCard(k, en);
+        if (onChange) {
+          const ok = await onChange(k, res, oldDoc);
+          if (ok === false) {
+            if (oldDoc) docsState[k] = oldDoc; else delete docsState[k];
+            paintCard(k, en);
+            return;
+          }
+        }
+        toast(`${en}: ${fmtMB(res.originalBytes)} → ${fmtBytes(res.sizeBytes)} ✓`);
+      } catch (err) {
+        info.innerHTML = String(html`<div class="doc-fname" title="${file.name}">${file.name}</div><span class="doc-status err">${err.message || 'Upload தோல்வி'}</span>`);
+        toast(err.message || 'Upload தோல்வி', 'err');
+      } finally {
+        pick.disabled = false;
+        compressing && compressing.delete(k);
+        inp.value = '';
+      }
+    };
+  }
+}
+
 function openDocPreview(title, docObj, customerName, key) {
   if (!docObj || !docObj.dataUrl) return;
   const m = $('#modal');
@@ -99,7 +248,10 @@ function openDocPreview(title, docObj, customerName, key) {
   const dlName = `${safeName}-${key}.jpg`;
   m.innerHTML = String(html`<div class="modal-card doc-modal-card">
     <div class="row between mb-sm">
-      <div><b>${title}</b><div class="muted">${docObj.width && docObj.height ? `${docObj.width}×${docObj.height} · ` : ''}${fmtBytes(docObj.sizeBytes)}${docObj.originalBytes ? ` (அசல்: ${fmtBytes(docObj.originalBytes)})` : ''}</div></div>
+      <div>
+        <b>${title}</b>
+        <div class="muted">${docFileName(docObj)} · ${docObj.width && docObj.height ? `${docObj.width}×${docObj.height} · ` : ''}${fmtBytes(docObj.sizeBytes)}${docObj.originalBytes ? ` (அசல்: ${fmtMB(docObj.originalBytes)})` : ''}</div>
+      </div>
       <button type="button" class="icon-btn" data-doc-close title="Close">${icon('x')}</button>
     </div>
     <div class="doc-modal-body"><img src="${docObj.dataUrl}" alt="${title}"></div>
@@ -113,14 +265,6 @@ function openDocPreview(title, docObj, customerName, key) {
   $$('[data-doc-close]', m).forEach((b) => { b.onclick = done; });
   m.onclick = (e) => { if (e.target === m) done(); };
   m.onkeydown = (e) => { if (e.key === 'Escape') done(); };
-}
-
-function docSizeLabel(docObj) {
-  if (!docObj || !docObj.sizeBytes) return '';
-  if (docObj.originalBytes && docObj.originalBytes > docObj.sizeBytes) {
-    return `${fmtBytes(docObj.originalBytes)} → ${fmtBytes(docObj.sizeBytes)} ✓`;
-  }
-  return `${fmtBytes(docObj.sizeBytes)} ✓`;
 }
 
 export function openCustomerForm(prefill = {}, onSaved) {
@@ -170,30 +314,8 @@ export function openCustomerForm(prefill = {}, onSaved) {
         ${field('Account No', 'accNo', c.accNo, { required: req, attrs: 'inputmode="numeric" minlength="9" maxlength="18" pattern="[0-9]{9,18}"', hint: '9–18 இலக்க எண்' })}
         ${field('IFSC', 'ifsc', c.ifsc, { required: req, attrs: 'maxlength="11" pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}" style="text-transform:uppercase"', hint: 'உதா: UBIN0576077' })}
       </div>
-      <div class="sec">ஆவணங்கள் · Documents <small class="muted">(தானாக 50 KB-க்குள் மாற்றப்படும்)</small></div>
-      <div class="doc-grid">
-        ${CUSTOMER_DOCS.map(([k, en, ta]) => {
-          const cur = docsState[k];
-          return html`<div class="doc-card ${cur ? 'has-doc' : ''}" data-doc-card="${k}">
-            <div class="doc-card-head">
-              <b>${en}${req ? raw('<b class="req">*</b>') : ''}</b>
-              <small class="muted">${ta}</small>
-            </div>
-            <div class="doc-row">
-              <button type="button" class="doc-thumb" data-doc-prev="${k}" title="${cur ? 'பெரிதாகப் பார்க்க' : en}">
-                ${cur ? html`<img src="${cur.dataUrl}" alt="${en}">` : html`<span class="muted">No File</span>`}
-              </button>
-              <div class="doc-meta">
-                <span class="doc-status ${cur ? 'ok' : ''}" data-doc-status="${k}">${cur ? docSizeLabel(cur) : 'JPG / PNG / WebP → max 50 KB'}</span>
-                <div class="row gap">
-                  <label class="btn sm upload-btn"><span>${icon('plus')} ${cur ? 'Change' : 'Upload'}</span><input type="file" data-doc-input="${k}" accept="image/jpeg,image/png,image/webp" hidden></label>
-                  <button type="button" class="btn sm ghost danger" data-doc-rm="${k}" ${raw(cur ? '' : 'hidden')}>நீக்கு</button>
-                </div>
-              </div>
-            </div>
-          </div>`;
-        })}
-      </div>
+      <div class="sec">ஆவணங்கள் · Documents <small class="muted">(4 ஆவணங்கள் மட்டும் — தானாக ≤ 50 KB)</small></div>
+      ${renderDocGrid(docsState, { required: req, customerName: c.name })}
       <div id="cust-form-err"></div>
       <div id="dup-warn"></div>
       <div class="form-foot"><button type="button" class="btn ghost" data-cancel>ரத்து</button><button class="btn primary">சேமி <kbd>Ctrl+Enter</kbd></button></div>
@@ -222,60 +344,12 @@ export function openCustomerForm(prefill = {}, onSaved) {
   form.onkeydown = (e) => { if (e.ctrlKey && e.key === 'Enter') form.requestSubmit(); };
   form.querySelector('[data-cancel]').onclick = closeDrawer;
 
-  const paintDocCard = (k, en) => {
-    const card = form.querySelector(`[data-doc-card="${k}"]`);
-    const prev = form.querySelector(`[data-doc-prev="${k}"]`);
-    const st = form.querySelector(`[data-doc-status="${k}"]`);
-    const rm = form.querySelector(`[data-doc-rm="${k}"]`);
-    const lbl = form.querySelector(`[data-doc-input="${k}"]`)?.previousElementSibling;
-    const cur = docsState[k];
-    card.classList.toggle('has-doc', !!cur);
-    prev.innerHTML = cur ? String(html`<img src="${cur.dataUrl}" alt="${en}">`) : '<span class="muted">No File</span>';
-    prev.title = cur ? 'பெரிதாகப் பார்க்க' : en;
-    st.className = `doc-status ${cur ? 'ok' : ''}`;
-    st.textContent = cur ? docSizeLabel(cur) : 'JPG / PNG / WebP → max 50 KB';
-    rm.hidden = !cur;
-    if (lbl) lbl.innerHTML = String(html`${icon('plus')} ${cur ? 'Change' : 'Upload'}`);
-  };
+  bindDocGrid(form, docsState, {
+    getCustomerName: () => form.elements.name.value || c.name,
+    compressing,
+  });
 
-  for (const [k, en, ta] of CUSTOMER_DOCS) {
-    const inp = form.querySelector(`[data-doc-input="${k}"]`);
-    const rm = form.querySelector(`[data-doc-rm="${k}"]`);
-    const prev = form.querySelector(`[data-doc-prev="${k}"]`);
-    const st = form.querySelector(`[data-doc-status="${k}"]`);
-
-    prev.onclick = () => {
-      if (docsState[k]) openDocPreview(`${en} (${ta})`, docsState[k], form.elements.name.value || c.name, k);
-      else inp.click();
-    };
-    rm.onclick = () => {
-      delete docsState[k];
-      inp.value = '';
-      paintDocCard(k, en);
-    };
-    inp.onchange = async () => {
-      const file = inp.files && inp.files[0];
-      if (!file) return;
-      compressing.add(k);
-      st.className = 'doc-status busy';
-      st.textContent = `${fmtBytes(file.size)} → 50 KB ஆக மாற்றுகிறது…`;
-      try {
-        const res = await compressImageTo50KB(file);
-        docsState[k] = res;
-        paintDocCard(k, en);
-        toast(`${en}: ${fmtBytes(res.originalBytes)} → ${fmtBytes(res.sizeBytes)} ✓`);
-      } catch (err) {
-        st.className = 'doc-status err';
-        st.textContent = err.message || 'Upload தோல்வி';
-        toast(err.message || 'Upload தோல்வி', 'err');
-      } finally {
-        compressing.delete(k);
-        inp.value = '';
-      }
-    };
-  }
-
-  form.onsubmit = (e) => {
+  form.onsubmit = async (e) => {
     e.preventDefault();
     errBox.innerHTML = '';
     if (compressing.size) {
@@ -304,17 +378,32 @@ export function openCustomerForm(prefill = {}, onSaved) {
       if (v.cardExpiry < v.cardRegDate) { showErr('Expiry தேதி பதிவு தேதிக்குப் பிறகு இருக்க வேண்டும்.', form.elements.cardExpiry); return; }
       for (const [k, en, ta] of CUSTOMER_DOCS) {
         if (!docsState[k] || !docsState[k].dataUrl) {
-          showErr(`${en} (${ta}) photo கட்டாயம் upload செய்ய வேண்டும்.`, form.querySelector(`[data-doc-prev="${k}"]`));
+          showErr(`${en} (${ta}) photo கட்டாயம் upload செய்ய வேண்டும்.`, form.querySelector(`[data-doc-pick="${k}"]`));
           return;
         }
       }
     }
-    const payloadDocs = { ...docsState };
-    const saved = saveCustomer({ ...(isNew ? {} : { id: c.id }), ...v, documents: payloadDocs });
+    const saveBtn = form.querySelector('.form-foot .primary');
+    const prevSnapshot = !isNew ? JSON.parse(JSON.stringify(getCustomer(c.id))) : null;
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'சேமிக்கிறது…'; }
+    const saved = saveCustomer({ ...(isNew ? {} : { id: c.id }), ...v, documents: { ...docsState } });
+    const ok = await flush();
+    if (!ok) {
+      if (isNew) {
+        store.data.customers = store.data.customers.filter((x) => x.id !== saved.id);
+      } else if (prevSnapshot) {
+        const idx = store.data.customers.findIndex((x) => x.id === c.id);
+        if (idx >= 0) store.data.customers[idx] = prevSnapshot;
+      }
+      store.emit();
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.innerHTML = 'சேமி <kbd>Ctrl+Enter</kbd>'; }
+      showErr(window.desk.lastError || 'Server-ல் சேமிக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்.');
+      return;
+    }
     closeDrawer();
-    toast(isNew ? 'Customer சேர்க்கப்பட்டது' : 'மாற்றங்கள் சேமிக்கப்பட்டது');
+    toast(isNew ? 'Customer சேர்க்கப்பட்டது ✓' : 'மாற்றங்கள் சேமிக்கப்பட்டது ✓');
     if (onSaved) onSaved(saved);
-    else if (isNew) { detailTab = 'family'; go('customer', saved.id); }
+    else if (isNew) { detailTab = 'docs'; go('customer', saved.id); }
     else refresh();
   };
 }
@@ -472,35 +561,37 @@ function drawTab(c, apps) {
     $('#add-mem').onclick = () => openMemberForm(c.id);
     $$('tr[data-m]', body).forEach((tr) => { tr.onclick = () => openMemberForm(c.id, tr.dataset.m); });
   } else if (detailTab === 'docs') {
-    const docs = c.documents || {};
+    c.documents = c.documents || {};
     body.innerHTML = String(html`
-      <div class="row between mb-sm"><h3>ஆவணங்கள் · Documents <small class="muted">(அனைத்தும் ≤ 50 KB)</small></h3><button class="btn sm" id="tab-edit-docs">${icon('edit')} Upload / Change</button></div>
-      <div class="doc-grid">
-        ${CUSTOMER_DOCS.map(([k, en, ta]) => {
-          const cur = docs[k] && docs[k].dataUrl ? docs[k] : null;
-          const safeName = String(c.name || 'customer').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'customer';
-          return html`<div class="doc-card ${cur ? 'has-doc' : ''}">
-            <div class="doc-card-head"><b>${en}</b><small class="muted">${ta}</small></div>
-            <div class="doc-row">
-              <button type="button" class="doc-thumb" ${raw(cur ? `data-view-doc="${k}"` : 'disabled')}>
-                ${cur ? html`<img src="${cur.dataUrl}" alt="${en}">` : html`<span class="muted">—</span>`}
-              </button>
-              <div class="doc-meta">
-                <span class="doc-status ${cur ? 'ok' : ''}">${cur ? docSizeLabel(cur) : 'சேர்க்கப்படவில்லை'}</span>
-                ${cur ? html`<div class="row gap">
-                  <button type="button" class="btn sm" data-view-doc="${k}">${icon('eye')} View</button>
-                  <a class="btn sm" href="${cur.dataUrl}" download="${safeName}-${k}.jpg">${icon('download')} Save</a>
-                </div>` : ''}
-              </div>
-            </div>
-          </div>`;
-        })}
-      </div>`);
-    $('#tab-edit-docs', body).onclick = () => openCustomerForm({ id: c.id });
-    $$('[data-view-doc]', body).forEach((b) => {
-      const k = b.dataset.viewDoc;
-      const meta = CUSTOMER_DOCS.find(([id]) => id === k);
-      b.onclick = () => openDocPreview(`${meta[1]} (${meta[2]})`, docs[k], c.name, k);
+      <div class="row between mb-sm">
+        <div>
+          <h3>ஆவணங்கள் · Documents</h3>
+          <p class="muted">Aadhaar, Ration Card, Welfare Card, Bank Passbook மட்டுமே தனித்தனியாக upload செய்யலாம் — தானாக ≤ 50 KB ஆகும்.</p>
+        </div>
+        <span class="chip ${docCountOf(c) === 4 ? 'good' : ''}" id="tab-doc-cnt">${docCountOf(c)}/4 Uploaded</span>
+      </div>
+      ${renderDocGrid(c.documents, { customerName: c.name, canDownload: true })}`);
+    bindDocGrid(body, c.documents, {
+      getCustomerName: () => c.name,
+      canDownload: true,
+      onChange: async (key, newDoc, oldDoc) => {
+        const nextDocs = { ...(c.documents || {}) };
+        if (newDoc) nextDocs[key] = newDoc; else delete nextDocs[key];
+        c.documents = nextDocs;
+        persist();
+        const ok = await flush();
+        if (!ok) {
+          if (oldDoc) c.documents[key] = oldDoc; else delete c.documents[key];
+          toast(window.desk.lastError || 'Server-ல் சேமிக்க முடியவில்லை.', 'err');
+          return false;
+        }
+        const cnt = docCountOf(c);
+        const chip = $('#tab-doc-cnt', body);
+        if (chip) { chip.textContent = `${cnt}/4 Uploaded`; chip.className = `chip ${cnt === 4 ? 'good' : ''}`; }
+        const tabBtn = $('#d-tabs button[data-t="docs"]');
+        if (tabBtn) tabBtn.textContent = `ஆவணங்கள் (${cnt}/4)`;
+        return true;
+      },
     });
   } else if (detailTab === 'apps') {
     body.innerHTML = String(html`
@@ -556,4 +647,97 @@ export function openReminderForm(customerId) {
     closeDrawer(); toast('Reminder சேர்க்கப்பட்டது'); refresh();
   };
 }
+// ---------------- standalone Documents page (ONLY 4 KYC docs) ----------------
+let docPageCustomerId = '';
+
+export function renderDocumentsPage(el) {
+  const customers = store.data.customers || [];
+  if (!docPageCustomerId || !getCustomer(docPageCustomerId)) {
+    docPageCustomerId = customers[0] ? customers[0].id : '';
+  }
+  el.innerHTML = String(html`
+    <div class="page-head">
+      <div>
+        <h1>Documents <span class="ta">ஆவணங்கள்</span></h1>
+        <p class="muted">Aadhaar Card, Ration Card, Welfare Card, Bank Passbook — இவை 4 மட்டும் தனித்தனியாக upload செய்யலாம் (தானாக ≤ 50 KB JPEG).</p>
+      </div>
+      <div class="row gap">
+        <button class="btn primary" id="dp-new-cust">${icon('plus')} புதிய Customer</button>
+      </div>
+    </div>
+    ${customers.length ? html`
+      <div class="card mb">
+        <div class="row gap wrap">
+          <div class="search-inline grow">${icon('search')}<input id="dp-search" placeholder="Customer பெயர் / Mobile / Aadhaar தேடு…"></div>
+          <label class="fld dp-pick">
+            <select id="dp-select">
+              ${customers.map((x) => html`<option value="${x.id}" ${raw(x.id === docPageCustomerId ? 'selected' : '')}>${x.name} — ${x.mobile} (${docCountOf(x)}/4)</option>`)}
+            </select>
+          </label>
+        </div>
+      </div>
+      <div id="dp-body"></div>
+    ` : emptyState('Customer இல்லை', 'முதலில் Customer உருவாக்கினால் அவரது 4 ஆவணங்களை இங்கே தனித்தனியாக upload செய்யலாம்')}`);
+
+  $('#dp-new-cust', el).onclick = () => openCustomerForm({}, (saved) => { docPageCustomerId = saved.id; go('documents'); });
+  if (!customers.length) return;
+
+  const paintCustomer = () => {
+    const c = getCustomer(docPageCustomerId);
+    const wrap = $('#dp-body', el);
+    if (!c) { wrap.innerHTML = String(emptyState('Customer தேர்வு செய்யவும்')); return; }
+    c.documents = c.documents || {};
+    const cnt = docCountOf(c);
+    wrap.innerHTML = String(html`
+      <div class="card">
+        <div class="row between mb-sm wrap gap">
+          <div>
+            <h2>${c.name} <small class="mono muted">${c.mobile}</small></h2>
+            <p class="muted">ஒவ்வொரு document-க்கும் தனி Upload button — image filename &amp; original MB அளவு காட்டி தானாக <b>≤ 50 KB</b> ஆகும்.</p>
+          </div>
+          <div class="row gap">
+            <span class="chip ${cnt === 4 ? 'good' : ''}" id="dp-cnt">${cnt}/4 Uploaded</span>
+            <button type="button" class="btn sm" id="dp-open-prof">${icon('eye')} Customer Profile</button>
+          </div>
+        </div>
+        ${renderDocGrid(c.documents, { customerName: c.name, canDownload: true })}
+      </div>`);
+    $('#dp-open-prof', wrap).onclick = () => go('customer', c.id);
+    bindDocGrid(wrap, c.documents, {
+      getCustomerName: () => c.name,
+      canDownload: true,
+      onChange: async (key, newDoc, oldDoc) => {
+        const nextDocs = { ...(c.documents || {}) };
+        if (newDoc) nextDocs[key] = newDoc; else delete nextDocs[key];
+        c.documents = nextDocs;
+        persist();
+        const ok = await flush();
+        if (!ok) {
+          if (oldDoc) c.documents[key] = oldDoc; else delete c.documents[key];
+          toast(window.desk.lastError || 'Server-ல் சேமிக்க முடியவில்லை.', 'err');
+          return false;
+        }
+        const n = docCountOf(c);
+        const chip = $('#dp-cnt', wrap);
+        if (chip) { chip.textContent = `${n}/4 Uploaded`; chip.className = `chip ${n === 4 ? 'good' : ''}`; }
+        const opt = $(`#dp-select option[value="${c.id}"]`, el);
+        if (opt) opt.textContent = `${c.name} — ${c.mobile} (${n}/4)`;
+        return true;
+      },
+    });
+  };
+
+  const sel = $('#dp-select', el);
+  sel.onchange = () => { docPageCustomerId = sel.value; paintCustomer(); };
+  $('#dp-search', el).oninput = debounce((e) => {
+    const rows = searchCustomers(e.target.value, 200);
+    sel.innerHTML = String(rows.map((x) => html`<option value="${x.id}" ${raw(x.id === docPageCustomerId ? 'selected' : '')}>${x.name} — ${x.mobile} (${docCountOf(x)}/4)</option>`));
+    if (rows.length && !rows.some((x) => x.id === docPageCustomerId)) docPageCustomerId = rows[0].id;
+    sel.value = docPageCustomerId;
+    paintCustomer();
+  }, 100);
+
+  paintCustomer();
+}
+
 export { maskMobile };

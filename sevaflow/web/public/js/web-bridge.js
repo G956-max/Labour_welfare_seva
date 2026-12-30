@@ -55,15 +55,17 @@ function diff(obj) {
 
 async function pushChanges(obj) {
   const d = diff(obj);
-  if (!d) return true;
+  if (!d) { desk.lastError = ''; return true; }
   try {
     await api('/api/sync', { method: 'POST', body: d });
+    desk.lastError = '';
     // commit to snapshot only after the server accepted
     for (const [c, recs] of Object.entries(d.upserts)) recs.forEach((r) => snap.colls[c].set(r.id, JSON.stringify(r)));
     for (const [c, ids] of Object.entries(d.deletes)) ids.forEach((id) => snap.colls[c].delete(id));
     for (const [k, v] of Object.entries(d.docs)) snap.docs[k] = JSON.stringify(v);
     return true;
   } catch (e) {
+    desk.lastError = e.message || 'சேமிக்க முடியவில்லை';
     errorHandler && errorHandler(e);
     return false;
   }
@@ -93,6 +95,7 @@ async function poll() {
 const desk = {
   isWeb: true,
   user: null,
+  lastError: '',
   staffNames: [],
   async load() {
     const me = await api('/api/me');

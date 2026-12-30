@@ -1,10 +1,10 @@
 // App shell: navigation, global search palette, keyboard shortcuts.
-import { $, $$, html, esc, debounce, maskMobile } from './util.js';
-import desk from './web-bridge.js';
+import { $, $$, html, esc, debounce, maskMobile } from './util.js?v=3';
+import desk from './web-bridge.js?v=3';
 import { store, loadStore, S, searchCustomers, computeReminders, persist, flush, can, applyRemote } from './store.js';
 import { icon, closeDrawer, drawerOpen, toast } from './ui.js';
 import * as dashboard from './views/dashboard.js';
-import * as customers from './views/customers.js';
+import * as customers from './views/customers.js?v=3';
 import * as applications from './views/applications.js';
 import * as reminders from './views/reminders.js';
 import * as camp from './views/camp.js';
@@ -17,6 +17,7 @@ import * as leaderboard from './views/leaderboard.js';
 const NAV = [
   { id: 'home', en: 'Today', ta: 'இன்று', icon: 'home', view: dashboard.render },
   { id: 'customers', en: 'Customers', ta: 'வாடிக்கையாளர்', icon: 'users', view: customers.renderList, key: 'F2' },
+  { id: 'documents', en: 'Documents', ta: 'ஆவணங்கள்', icon: 'file', view: customers.renderDocumentsPage },
   { id: 'applications', en: 'Applications', ta: 'விண்ணப்பங்கள்', icon: 'file', view: applications.renderList, key: 'F3' },
   { id: 'reminders', en: 'Reminders', ta: 'நினைவூட்டல்', icon: 'bell', view: reminders.render, badge: true },
   { id: 'camp', en: 'Camp Queue', ta: 'முகாம் வரிசை', icon: 'queue', view: camp.render, key: 'F4' },
@@ -170,7 +171,7 @@ function shortcuts() {
 
 (async function boot() {
   try { await loadStore(); } catch (e) { document.body.innerHTML = `<p style="padding:40px">Server-ஐ அணுக முடியவில்லை: ${esc(e.message)}</p>`; return; }
-  desk.onError((e) => { toast(e.message || 'சேமிக்க முடியவில்லை', 'err'); setTimeout(() => location.reload(), 1800); });
+  desk.onError((e) => { toast(e.message || 'சேமிக்க முடியவில்லை', 'err'); });
   desk.onRemote((records) => {
     applyRemote(records);
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);

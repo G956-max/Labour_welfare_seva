@@ -51,15 +51,12 @@ async function post(url, body) {
     forgotBtn.onclick = () => { forgotBox.hidden = !forgotBox.hidden; };
   }
 
-  const replayBtn = $('#replay-hero');
-  const heroStage = $('#hero-stage');
-  if (replayBtn && heroStage) {
-    replayBtn.onclick = () => {
-      heroStage.classList.add('is-reset');
-      // Force layout reflow so CSS keyframe sequence restarts cleanly from back view
-      void heroStage.offsetWidth;
-      heroStage.classList.remove('is-reset');
-    };
+  // Respect prefers-reduced-motion for looping hero video
+  const heroVideo = $('.hero-video');
+  if (heroVideo && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    heroVideo.pause();
+  } else if (heroVideo) {
+    heroVideo.play().catch(() => {});
   }
 
   $('#login-form').onsubmit = async (e) => {
