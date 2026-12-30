@@ -8,6 +8,7 @@
     content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'">
   <title>Login — Labour Welfare Seva</title>
   <link rel="icon" href="/icon.png">
+  <link rel="preload" as="video" type="video/mp4" href="/workers-hero.mp4?v=6">
   <link rel="stylesheet" href="/login.css?v=6">
 </head>
 
@@ -25,8 +26,8 @@
     <!-- Left monochrome diverse workforce hero -->
     <section class="hero" aria-label="Labour Welfare Seva overview">
       <div class="hero-media" aria-hidden="true">
-        <div class="hero-photo-stage">
-          <video class="hero-video" autoplay muted loop playsinline preload="auto" poster="/workers-hero.jpg?v=6">
+        <div class="hero-photo-stage" id="hero-stage">
+          <video class="hero-video" id="hero-video" autoplay muted loop playsinline preload="auto" poster="/workers-hero.jpg?v=6">
             <source src="/workers-hero.mp4?v=6" type="video/mp4">
           </video>
         </div>

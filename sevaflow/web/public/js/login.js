@@ -51,12 +51,17 @@ async function post(url, body) {
     forgotBtn.onclick = () => { forgotBox.hidden = !forgotBox.hidden; };
   }
 
-  // Respect prefers-reduced-motion for looping hero video
-  const heroVideo = $('.hero-video');
-  if (heroVideo && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    heroVideo.pause();
-  } else if (heroVideo) {
-    heroVideo.play().catch(() => {});
+  const heroVideo = $('#hero-video');
+  if (heroVideo) {
+    const keepPlaying = () => {
+      heroVideo.muted = true;
+      const p = heroVideo.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    };
+    keepPlaying();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && heroVideo.paused) keepPlaying();
+    });
   }
 
   $('#login-form').onsubmit = async (e) => {

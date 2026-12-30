@@ -72,7 +72,7 @@ body {
   background: linear-gradient(180deg, #161719 0%, #242527 42%, #323336 100%);
 }
 
-/* Continuous 30fps seamless looping hero video (back -> mid-turn -> smile/wave -> mid-turn -> back). */
+/* Seamless looping H.264 video stage (960x900, continuous turn -> smile -> wave loop). */
 .hero-photo-stage {
   position: absolute;
   top: 0;
@@ -81,22 +81,20 @@ body {
   width: 96%;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%);
   mask-image: linear-gradient(to bottom, transparent 0%, #000 22%);
-  transform-origin: 48% 84%;
-  will-change: transform;
-  animation: heroKenBurns 24s ease-in-out infinite alternate;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  overflow: hidden;
 }
 
 .hero-video {
-  position: absolute;
-  left: 0;
-  bottom: 0;
   width: 98%;
   height: auto;
-  min-height: 76%;
+  display: block;
   object-fit: cover;
   object-position: left bottom;
   filter: grayscale(100%);
-  display: block;
+  pointer-events: none;
 }
 
 /* Subtle monochrome daylight sweep across tower crane */
@@ -514,6 +512,29 @@ body {
   }
 }
 
+@keyframes frameBackSeq {
+  0%   { opacity: 1; }
+  22%  { opacity: 1; }
+  44%  { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes frameMidSeq {
+  0%   { opacity: 0; }
+  20%  { opacity: 0; }
+  38%  { opacity: 1; }
+  58%  { opacity: 1; }
+  76%  { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes frameWaveSeq {
+  0%   { opacity: 0; }
+  52%  { opacity: 0; }
+  78%  { opacity: 1; }
+  100% { opacity: 1; }
+}
+
 @keyframes heroLightSweep {
   0% {
     opacity: 0.25;
@@ -673,7 +694,6 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
 
-  .hero-photo-stage,
   .hero-rays,
   .hero-mist,
   .hero-copy h1,
