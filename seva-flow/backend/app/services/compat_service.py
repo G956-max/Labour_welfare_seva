@@ -574,6 +574,13 @@ def _validate_customer_documents(docs: object, *, required_all: bool) -> None:
         return
     if not isinstance(docs, dict):
         raise BadCompatPayloadError("Invalid documents format.")
+    allowed_doc_keys = {key for key, _ in _REQUIRED_CUSTOMER_DOCS}
+    for extra_key in docs:
+        if extra_key not in allowed_doc_keys:
+            raise BadCompatPayloadError(
+                "Only Aadhaar Card, Ration Card, Welfare Card, and Bank Passbook "
+                "documents are allowed."
+            )
     for key, label in _REQUIRED_CUSTOMER_DOCS:
         item = docs.get(key)
         if item is None or item == {}:

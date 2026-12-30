@@ -86,6 +86,12 @@ function validateCustomerDocuments(docs, requiredAll) {
   if (typeof docs !== 'object' || Array.isArray(docs)) {
     throw new BadRequest('Invalid documents format.');
   }
+  const allowedDocKeys = new Set(REQUIRED_CUSTOMER_DOCS.map(([k]) => k));
+  for (const extraKey of Object.keys(docs)) {
+    if (!allowedDocKeys.has(extraKey)) {
+      throw new BadRequest('Only Aadhaar Card, Ration Card, Welfare Card, and Bank Passbook documents are allowed.');
+    }
+  }
   for (const [key, label] of REQUIRED_CUSTOMER_DOCS) {
     const item = docs[key];
     if (item === undefined || item === null) {

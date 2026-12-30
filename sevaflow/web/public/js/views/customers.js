@@ -1,4 +1,4 @@
-import { $, $$, html, raw, fmtDate, fmtDateTime, ageFrom, initials, maskMobile, copyText, formData, debounce, uid, money, fmtBytes, fmtMB, compressImageTo50KB } from '../util.js?v=3';
+import { $, $$, html, raw, fmtDate, fmtDateTime, ageFrom, initials, maskMobile, copyText, formData, debounce, uid, money, fmtBytes, fmtMB, compressImageTo50KB } from '../util.js?v=4';
 import {
   store, S, getCustomer, saveCustomer, deleteCustomer, searchCustomers, findByMobile, addNote, persist, flush,
   academicYear, ayLabel, currentStd, stdLabel, cardState, suggestionsFor, memberRuleCheck, workerCheck, RELATIONS, addManualReminder, can,
@@ -141,7 +141,7 @@ function renderDocGrid(docsMap, { required = false, customerName = '', canDownlo
 
 function bindDocGrid(root, docsState, { getCustomerName, compressing, onChange, canDownload = false } = {}) {
   const safeNameOf = () => String((getCustomerName && getCustomerName()) || 'customer').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'customer';
-  const paintCard = (k, en) => {
+  const paintCard = (k, en, ta) => {
     const card = root.querySelector(`[data-doc-card="${k}"]`);
     const prev = root.querySelector(`[data-doc-prev="${k}"]`);
     const info = root.querySelector(`[data-doc-info="${k}"]`);
@@ -164,7 +164,7 @@ function bindDocGrid(root, docsState, { getCustomerName, compressing, onChange, 
           vw = document.createElement('button');
           vw.type = 'button'; vw.className = 'btn sm'; vw.dataset.docView = k;
           vw.innerHTML = String(html`${icon('eye')} View`);
-          vw.onclick = () => openDocPreview(`${en}`, docsState[k], safeNameOf(), k);
+          vw.onclick = () => openDocPreview(`${en} (${ta})`, docsState[k], safeNameOf(), k);
           actions.insertBefore(vw, rm);
         }
         if (!dl) {
@@ -200,12 +200,12 @@ function bindDocGrid(root, docsState, { getCustomerName, compressing, onChange, 
     rm.onclick = async () => {
       const oldDoc = docsState[k];
       delete docsState[k];
-      paintCard(k, en);
+      paintCard(k, en, ta);
       if (onChange) {
         const ok = await onChange(k, null, oldDoc);
         if (ok === false) {
           if (oldDoc) docsState[k] = oldDoc;
-          paintCard(k, en);
+          paintCard(k, en, ta);
         }
       }
     };
@@ -219,12 +219,12 @@ function bindDocGrid(root, docsState, { getCustomerName, compressing, onChange, 
         const res = await compressImageTo50KB(file);
         const oldDoc = docsState[k];
         docsState[k] = res;
-        paintCard(k, en);
+        paintCard(k, en, ta);
         if (onChange) {
           const ok = await onChange(k, res, oldDoc);
           if (ok === false) {
             if (oldDoc) docsState[k] = oldDoc; else delete docsState[k];
-            paintCard(k, en);
+            paintCard(k, en, ta);
             return;
           }
         }

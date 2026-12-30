@@ -177,6 +177,27 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             ).status_code
             == 400
         )
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "upserts": {
+                        "customers": [
+                            {
+                                **base_c1,
+                                "id": "c-extradoc",
+                                "documents": {
+                                    **TINY_DOCS,
+                                    "otherImage": {"dataUrl": TINY_PNG},
+                                },
+                            }
+                        ]
+                    }
+                },
+                headers=CSRF,
+            ).status_code
+            == 400
+        )
 
         # Configure UPI ID & generate dynamic QR
         assert (
