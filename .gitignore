@@ -1,0 +1,39 @@
+# Environment files & secrets (never commit!)
+.env
+.env.*
+!.env.example
+secret.key
+*.pem
+*.key
+
+# Dependencies
+node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Build & deploy artifacts
+dist/
+.vercel/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Local app data & databases (never commit!)
+MaiyamDesk-Data/
+sevaflow/MaiyamDesk-Data/
+sevaflow/web/data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+
+# Local editor / agent settings
+.claude/
+
+# OS junk
+Thumbs.db
+.DS_Store

@@ -1,0 +1,672 @@
+/* Labour Welfare Seva — Split-Screen Login Page (Diverse Workforce v4) */
+:root {
+  --ink: #0f172a;
+  --ink-2: #4b5563;
+  --hero-bg: #18191b;
+  --orange: #ff7600;
+  --orange-deep: #ff6900;
+  --orange-soft: #fff2e6;
+  --line: #d4dae2;
+  --danger: #dc2626;
+  --font: "Segoe UI", "Nirmala UI", system-ui, -apple-system, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  font-family: var(--font);
+  color: var(--ink);
+  background: #ffffff;
+  -webkit-font-smoothing: antialiased;
+}
+
+.svg-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.login-shell {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(440px, 54%) 1fr;
+  min-height: 100dvh;
+  width: 100%;
+  overflow-x: hidden;
+  background: #ffffff;
+}
+
+/* ==================== LEFT HERO PANEL ==================== */
+.hero {
+  grid-column: 1;
+  grid-row: 1;
+  z-index: 2;
+  position: relative;
+  background: var(--hero-bg);
+  color: #ffffff;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  isolation: isolate;
+  clip-path: url(#lwsHeroClip);
+}
+
+.hero-media {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: 0;
+  background: linear-gradient(180deg, #161719 0%, #242527 42%, #323336 100%);
+}
+
+/* Sized so ALL 7 workers and the FULL tower crane remain visible left of the curved edge */
+.hero-photo {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 96%;
+  background-color: transparent;
+  background-image: url("/workers-hero.jpg?v=4");
+  background-size: 98% auto;
+  background-position: left bottom;
+  background-repeat: no-repeat;
+  filter: grayscale(100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 22%);
+  transform-origin: 48% 84%;
+  will-change: transform;
+  animation: heroKenBurns 24s ease-in-out infinite alternate;
+}
+
+/* Subtle monochrome daylight sweep across tower crane */
+.hero-rays {
+  position: absolute;
+  inset: -16%;
+  background:
+    linear-gradient(118deg,
+      transparent 30%,
+      rgba(255, 255, 255, 0.06) 45%,
+      rgba(255, 255, 255, 0.02) 54%,
+      transparent 66%),
+    radial-gradient(50% 45% at 72% 32%, rgba(255, 255, 255, 0.09), transparent 72%);
+  mix-blend-mode: screen;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: heroLightSweep 16s ease-in-out infinite;
+}
+
+/* Subtle drifting horizon haze */
+.hero-mist {
+  position: absolute;
+  left: -12%;
+  right: -12%;
+  bottom: 24%;
+  height: 30%;
+  background:
+    radial-gradient(45% 75% at 50% 70%, rgba(255, 255, 255, 0.065), transparent 72%),
+    radial-gradient(36% 65% at 80% 60%, rgba(255, 255, 255, 0.05), transparent 72%);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: heroMistDrift 20s ease-in-out infinite alternate;
+}
+
+/* Clean smooth dark charcoal vignette preserving sharp typography upper-left */
+.hero-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, #161719 0%, rgba(22, 23, 25, 0.94) 17%, rgba(16, 17, 19, 0.34) 44%, transparent 64%),
+    linear-gradient(90deg, rgba(16, 17, 19, 0.76) 0%, rgba(16, 17, 19, 0.36) 46%, transparent 74%);
+}
+
+/* Top-left bold orange, black & thin orange corner curves */
+.hero-curve-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: clamp(190px, 38%, 310px);
+  height: clamp(130px, 26%, 220px);
+  z-index: 2;
+  pointer-events: none;
+  display: block;
+}
+
+/* Bottom-left layered orange, black & white corner waves */
+.hero-curve-bottom {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: clamp(260px, 68%, 540px);
+  height: clamp(115px, 25%, 205px);
+  z-index: 2;
+  pointer-events: none;
+  display: block;
+}
+
+/* Bold editorial headline lockup */
+.hero-content {
+  position: relative;
+  z-index: 3;
+  height: 100%;
+  width: 100%;
+  padding: clamp(92px, 16.5vh, 146px) clamp(26px, 4.4vw, 58px) clamp(88px, 16vh, 140px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.hero-copy {
+  max-width: 470px;
+}
+
+.hero-copy h1 {
+  margin: 0;
+  font-size: clamp(38px, 4.15vw, 60px);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.028em;
+  color: #ffffff;
+  text-shadow: 0 4px 24px rgba(0, 0, 0, 0.52);
+  animation: fadeSlideUp 0.65s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.hero-bar {
+  display: block;
+  width: clamp(86px, 8vw, 118px);
+  height: 6px;
+  margin-top: 22px;
+  border-radius: 2px;
+  background: var(--orange);
+  animation: fadeSlideUp 0.68s cubic-bezier(0.2, 0.8, 0.2, 1) 0.1s both;
+}
+
+.hero-sub {
+  margin: 24px 0 0;
+  font-size: clamp(19px, 1.9vw, 27px);
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: #f8fafc;
+  text-shadow: 0 3px 16px rgba(0, 0, 0, 0.58);
+  animation: fadeSlideUp 0.72s cubic-bezier(0.2, 0.8, 0.2, 1) 0.18s both;
+}
+
+.hero-sub .sub-ln {
+  display: block;
+}
+
+.hero-sub strong {
+  color: #ff8614;
+  font-weight: 800;
+}
+
+/* ==================== RIGHT AUTH PANEL ==================== */
+.auth-panel {
+  grid-column: 2;
+  grid-row: 1;
+  z-index: 1;
+  position: relative;
+  background: #ffffff url("/auth-stripes.svg?v=4") right center / cover no-repeat;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: -150px;
+  padding: clamp(28px, 4vw, 56px) clamp(28px, 4vw, 56px) clamp(28px, 4vw, 56px) calc(150px + clamp(24px, 3vw, 44px));
+  overflow: hidden;
+}
+
+.auth-stage {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 468px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  animation: fadeSlideUp 0.65s cubic-bezier(0.2, 0.8, 0.2, 1) 0.1s both;
+}
+
+.auth-card {
+  width: 100%;
+  background: #ffffff;
+  border: 1px solid rgba(226, 232, 240, 0.65);
+  border-radius: 26px;
+  padding: 36px 38px 34px;
+  box-shadow:
+    0 20px 54px rgba(15, 23, 42, 0.085),
+    0 3px 12px rgba(15, 23, 42, 0.04);
+  text-align: center;
+}
+
+.card-emblem {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+.auth-card h2 {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: #0f172a;
+}
+
+.auth-sub {
+  margin: 6px 0 26px;
+  font-size: 15px;
+  color: var(--ink-2);
+}
+
+#login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  text-align: left;
+}
+
+.input-group {
+  position: relative;
+  display: flex;
+  align-items: center;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.input-group:hover {
+  border-color: #b8c2cf;
+}
+
+.input-group:focus-within {
+  border-color: var(--orange);
+  box-shadow: 0 0 0 3.5px rgba(255, 118, 0, 0.14);
+}
+
+.input-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  flex: none;
+  color: #24272c;
+}
+
+.input-group input {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  outline: none;
+  padding: 13px 12px 13px 0;
+  font: inherit;
+  font-size: 15.5px;
+  color: var(--ink);
+  min-width: 0;
+}
+
+.input-group input::placeholder {
+  color: #8b949e;
+}
+
+.eye-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: #3f444c;
+  cursor: pointer;
+  border-radius: 8px;
+  transition: color 0.15s, background 0.15s;
+}
+
+.eye-btn:hover {
+  color: #0f172a;
+  background: #f3f4f6;
+}
+
+.auth-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 2px;
+  font-size: 14px;
+}
+
+.remember {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  color: #374151;
+  font-weight: 500;
+  user-select: none;
+}
+
+.remember input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--orange);
+  cursor: pointer;
+  margin: 0;
+}
+
+.forgot-link {
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--orange);
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.forgot-link:hover {
+  color: #d95d00;
+  text-decoration: underline;
+}
+
+.login-btn {
+  margin-top: 6px;
+  width: 100%;
+  border: 0;
+  border-radius: 10px;
+  padding: 13px 18px;
+  background: linear-gradient(90deg, var(--orange-deep) 0%, #ff8614 100%);
+  color: #ffffff;
+  font: inherit;
+  font-size: 16.5px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  box-shadow: 0 8px 20px rgba(255, 118, 0, 0.28);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+}
+
+.login-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 24px rgba(255, 118, 0, 0.34);
+  filter: brightness(1.03);
+}
+
+.login-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.login-btn:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.btn-arrow {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  color: var(--orange);
+  display: inline-grid;
+  place-items: center;
+  transition: transform 0.15s ease;
+}
+
+.login-btn:hover:not(:disabled) .btn-arrow {
+  transform: translateX(2px);
+}
+
+.err {
+  margin: 0;
+  min-height: 1.25em;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--danger);
+  text-align: center;
+}
+
+.forgot-box {
+  padding: 10px 13px;
+  border-radius: 9px;
+  background: var(--orange-soft);
+  border: 1px solid rgba(255, 118, 0, 0.28);
+  color: #7c3500;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+/* Footer below card */
+.auth-footer {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  margin-top: 24px;
+  text-align: center;
+}
+
+.powered-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.powered-line span {
+  flex: 1;
+  height: 1px;
+  background: #dde3ea;
+}
+
+.powered-line p {
+  margin: 0;
+  font-size: 13.5px;
+  color: #374151;
+  white-space: nowrap;
+}
+
+.powered-line strong {
+  color: var(--orange);
+  font-weight: 700;
+}
+
+.copy {
+  margin: 14px 0 0;
+  font-size: 13px;
+  color: #374151;
+}
+
+/* ==================== SUBTLE CINEMATIC ANIMATIONS ==================== */
+@keyframes heroKenBurns {
+  0% {
+    transform: scale(1.0) translate3d(0%, 0%, 0);
+  }
+
+  100% {
+    transform: scale(1.04) translate3d(-0.5%, -0.35%, 0);
+  }
+}
+
+@keyframes heroLightSweep {
+  0% {
+    opacity: 0.25;
+    transform: translateX(-6%) translateY(-2%);
+  }
+
+  50% {
+    opacity: 0.56;
+    transform: translateX(4%) translateY(1%);
+  }
+
+  100% {
+    opacity: 0.25;
+    transform: translateX(-6%) translateY(-2%);
+  }
+}
+
+@keyframes heroMistDrift {
+  0% {
+    opacity: 0.3;
+    transform: translateX(-3%);
+  }
+
+  100% {
+    opacity: 0.62;
+    transform: translateX(3.5%);
+  }
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ==================== RESPONSIVE ==================== */
+@media (max-width: 1080px) {
+
+  .hero-copy h1 {
+    font-size: clamp(34px, 3.9vw, 48px);
+  }
+
+  .hero-sub {
+    font-size: clamp(16px, 1.8vw, 22px);
+  }
+}
+
+@media (max-width: 920px) {
+  .login-shell {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 100dvh;
+  }
+
+  .hero {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    width: 100%;
+    min-height: 360px;
+    clip-path: none;
+  }
+
+  .hero-photo {
+    width: 100%;
+    background-size: cover;
+    background-position: 50% bottom;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  .hero-scrim {
+    background:
+      linear-gradient(180deg, rgba(16, 17, 19, 0.62) 0%, rgba(16, 17, 19, 0.22) 48%, transparent 70%),
+      linear-gradient(90deg, rgba(16, 17, 19, 0.72) 0%, rgba(16, 17, 19, 0.32) 48%, transparent 78%);
+  }
+  .hero-content {
+    padding: 58px 20px 104px;
+  }
+
+  .hero-copy h1 {
+    font-size: clamp(31px, 7.8vw, 40px);
+  }
+
+  .hero-bar {
+    width: 78px;
+    height: 5px;
+    margin-top: 14px;
+  }
+
+  .hero-sub {
+    margin-top: 14px;
+    font-size: clamp(14.5px, 3.6vw, 18px);
+  }
+
+  .hero-curve-top {
+    width: 170px;
+    height: 112px;
+  }
+
+  .hero-curve-bottom {
+    width: 260px;
+    height: 105px;
+  }
+
+  .auth-panel {
+    grid-column: 1;
+    grid-row: 2;
+    min-width: 0;
+    width: 100%;
+    margin-left: 0;
+    padding: 24px 16px 36px;
+    margin-top: -26px;
+    border-radius: 26px 26px 0 0;
+    z-index: 5;
+  }
+
+  .auth-stage {
+    min-width: 0;
+    width: 100%;
+    max-width: 468px;
+  }
+
+  .auth-card {
+    min-width: 0;
+    padding: 26px 20px 24px;
+  }
+
+}
+
+@media (max-width: 480px) {
+  .auth-card h2 {
+    font-size: 26px;
+  }
+
+  .auth-meta {
+    font-size: 13px;
+    flex-wrap: wrap;
+  }
+
+  .powered-line p {
+    white-space: normal;
+    font-size: 12.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .hero-photo,
+  .hero-rays,
+  .hero-mist,
+  .hero-copy h1,
+  .hero-bar,
+  .hero-sub,
+  .auth-stage {
+    animation: none !important;
+  }
+}
