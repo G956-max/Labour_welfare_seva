@@ -168,6 +168,45 @@ async function create() {
         await setCounter(t, 'receipt', receipt);
       });
     },
+    async restoreScoped(records, receipt, by, ts, ownerId, docKeys = []) {
+      await d.tx(async (t) => {
+        const live = await t.all('SELECT coll, id, data FROM records WHERE deleted = 0');
+        const ownerCustIds = new Set();
+        const ownerAppIds = new Set();
+        for (const r of live) {
+          if (r.coll === 'customers' && r.data) {
+            const p = JSON.parse(r.data);
+            if (p && p.createdById === ownerId) ownerCustIds.add(r.id);
+          }
+        }
+        for (const r of live) {
+          if (r.coll === 'applications' && r.data) {
+            const p = JSON.parse(r.data);
+            if (p && ((p.customerId && ownerCustIds.has(p.customerId)) || (!p.customerId && p.createdById === ownerId))) {
+              ownerAppIds.add(r.id);
+            }
+          }
+        }
+        for (const r of live) {
+          if (r.coll === 'doc') {
+            if (docKeys.includes(r.id)) await t.run(Q.delRec, [await incr(t, 'version'), by, ts, r.coll, r.id]);
+            continue;
+          }
+          if (r.coll === 'links') {
+            await t.run(Q.delRec, [await incr(t, 'version'), by, ts, r.coll, r.id]);
+            continue;
+          }
+          const p = r.data ? JSON.parse(r.data) : null;
+          if (!p) continue;
+          const owned = (r.coll === 'customers' && ownerCustIds.has(r.id))
+            || (['applications', 'enquiries', 'reminders'].includes(r.coll) && (p.customerId ? ownerCustIds.has(p.customerId) : p.createdById === ownerId))
+            || (r.coll === 'ledger' && (p.appId ? ownerAppIds.has(p.appId) : p.createdById === ownerId));
+          if (owned) await t.run(Q.delRec, [await incr(t, 'version'), by, ts, r.coll, r.id]);
+        }
+        for (const r of records) await t.run(Q.upsertRec, [r.coll, r.id, JSON.stringify(r.data), await incr(t, 'version'), by, ts]);
+        if (receipt > 0) await raiseTo(t, 'receipt', receipt);
+      });
+    },
   };
   return repo;
 }

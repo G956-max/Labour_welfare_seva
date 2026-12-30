@@ -285,11 +285,11 @@ function bindMedia(root, initial = {}) {
   const ctx = canvas.getContext('2d');
 
   const drawPhoto = () => {
-    phPrev.innerHTML = state.photo ? `<img src="${state.photo}" alt="Photo">` : '<span class="muted">Photo</span>';
+    phPrev.innerHTML = state.photo ? String(html`<img src="${state.photo}" alt="Photo">`) : '<span class="muted">Photo</span>';
     phRm.hidden = !state.photo;
   };
   const drawSig = () => {
-    sgPrev.innerHTML = state.signature ? `<img src="${state.signature}" alt="Signature">` : '<span class="muted">Signature</span>';
+    sgPrev.innerHTML = state.signature ? String(html`<img src="${state.signature}" alt="Signature">`) : '<span class="muted">Signature</span>';
     sgRm.hidden = !state.signature;
   };
   const drawAadhaar = () => {

@@ -8,6 +8,10 @@ const COOKIE = 'md_sess';
 const ROLES = ['admin', 'manager', 'employee'];
 // Standard fixed Admin account (cannot be changed via UI or API; configurable only via server env vars).
 const ADMIN_USERNAME = String(process.env.ADMIN_USERNAME || 'admin').trim();
+const _IS_PROD = process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production';
+if (_IS_PROD && !process.env.ADMIN_PASSWORD) {
+  throw new Error('ADMIN_PASSWORD environment variable must be set in production.');
+}
 const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || 'Labour@2026');
 const ADMIN_NAME = String(process.env.ADMIN_NAME || 'Admin').trim();
 const isStandardAdmin = (u) => !!u && (u.role === 'admin' || String(u.username || '').toLowerCase() === ADMIN_USERNAME.toLowerCase());
@@ -97,6 +101,11 @@ function sanitizeDetails(raw) {
         if (s && !validateAadhaarPhoto(s)) out[k] = s;
         continue;
       }
+      if (k === 'aadhaarPhotoOrigBytes' || k === 'aadhaarPhotoBytes') {
+        const d = String(raw[k]).replace(/\D/g, '').slice(0, 12);
+        if (d) out[k] = d;
+        continue;
+      }
       const limit = k === 'notes' ? 500 : 120;
       const s = String(raw[k]).trim().slice(0, limit);
       if (s) out[k] = s;
@@ -168,6 +177,12 @@ function canManage(actorRole, targetRole) {
   if (actorRole === 'manager') return targetRole === 'employee';
   return false;
 }
+function canManageUser(actor, target) {
+  if (!actor || !target) return false;
+  if (actor.role === 'admin') return target.role === 'manager' || target.role === 'employee';
+  if (actor.role === 'manager') return target.role === 'employee' && target.created_by === actor.id;
+  return false;
+}
 
 async function ensureStandardAdmin(r) {
   const existing = await r.userByName(ADMIN_USERNAME);
@@ -194,5 +209,5 @@ module.exports = {
   ROLES, ADMIN_USERNAME, ADMIN_PASSWORD, ADMIN_NAME, isStandardAdmin, timingSafeStrEq, ensureStandardAdmin,
   hashPassword, verifyPassword, DUMMY, validatePassword, validateUsername, normalizeAadhaar, verhoeffValid, validateAadhaar, validateImageDataUrl, validateAadhaarPhoto, sanitizeDetails,
   createSession, sessionUser, destroySession,
-  throttleKey, isLocked, noteFail, clearFails, requireAuth, requireRole, canManage,
+  throttleKey, isLocked, noteFail, clearFails, requireAuth, requireRole, canManage, canManageUser,
 };

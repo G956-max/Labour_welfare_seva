@@ -18,6 +18,7 @@ from app.core.security import (
     DUMMY_PASSWORD_HASH,
     SESSION_COOKIE,
     can_manage,
+    can_manage_user,
     decrypt_secret,
     encrypt_secret,
     hash_password,
@@ -236,8 +237,12 @@ async def change_my_password(request: Request, db: Session = Depends(get_db)) ->
     if pw_err:
         return _err(400, pw_err)
     user.pass_hash = hash_password(str(nxt))
+    svc.kill_user_sessions(db, user.id)
     db.commit()
-    return _ok({"ok": True})
+    token = svc.create_session(db, user.id, settings.session_days)
+    response = _ok({"ok": True})
+    _set_session_cookie(response, request, token, settings)
+    return response
 
 
 # ================= Staff / Users =================
@@ -303,8 +308,18 @@ def lookup_aadhaar(request: Request, db: Session = Depends(get_db)) -> JSONRespo
     checksum_ok = verhoeff_valid(aadhaar)
     dup = svc.get_user_by_aadhaar(db, aadhaar)
     match = svc.lookup_customer_by_aadhaar(db, aadhaar, actor_role=user.role, actor_id=user.id)
+    dup_visible = (
+        dup is None
+        or user.role == "admin"
+        or dup.id == user.id
+        or (dup.role == "employee" and dup.created_by == user.id)
+    )
     dup_info = (
-        {"id": dup.id, "name": dup.name, "username": dup.username, "role": dup.role}
+        (
+            {"id": dup.id, "name": dup.name, "username": dup.username, "role": dup.role}
+            if dup_visible
+            else {"exists": True, "role": dup.role}
+        )
         if dup
         else None
     )
@@ -335,12 +350,16 @@ def lookup_aadhaar(request: Request, db: Session = Depends(get_db)) -> JSONRespo
                     "address": dup.address or "",
                     "details": svc.parse_details(dup.details),
                 }
-                if dup
+                if dup and dup_visible
                 else None
             ),
             "externalKycConfigured": False,
             "message": (
-                f'This Aadhaar is already linked to "{dup.name}".'
+                (
+                    f'This Aadhaar is already linked to "{dup.name}".'
+                    if dup_visible
+                    else "This Aadhaar number is already registered on another account."
+                )
                 if dup
                 else "No local record found for this Aadhaar number."
             ),
@@ -440,7 +459,7 @@ async def update_user(
         return _err(404, "User not found.")
     if is_standard_admin(target.role, target.username, settings):
         return _err(403, "Admin account cannot be modified.")
-    if not can_manage(user.role, target.role):
+    if not can_manage_user(user.role, user.id, target.role, target.created_by):
         return _err(403, "You are not permitted to modify this user.")
 
     body, body_err = await _parse_json_dict(request)
@@ -658,7 +677,7 @@ async def restore(request: Request, db: Session = Depends(get_db)) -> JSONRespon
     if not body.get("schema") or not isinstance(body.get("customers"), list):
         return _err(400, "Invalid Labour Welfare Seva backup file.")
     try:
-        return _ok(svc.restore_backup_payload(db, body, user.name))
+        return _ok(svc.restore_backup_payload(db, body, user.name, actor_id=user.id))
     except svc.BadCompatPayloadError as exc:
         db.rollback()
         return _err(400, str(exc))

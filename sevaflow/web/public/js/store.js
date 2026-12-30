@@ -285,7 +285,12 @@ export function saveApp(a) {
       if (old.paid > 0) { led.amount = old.paid; led.note = `${old.receiptNo} · ${old.service}`; }
       else D().ledger = D().ledger.filter((l) => l.appId !== a.id);
     } else if (old.paid > 0) {
-      D().ledger.unshift({ id: uid(), type: 'income', amount: old.paid, date: localDateOf(old.createdAt) || todayISO(), note: `${old.receiptNo} · ${old.service}`, appId: old.id });
+      const led = { id: uid(), type: 'income', amount: old.paid, date: localDateOf(old.createdAt) || todayISO(), note: `${old.receiptNo} · ${old.service}`, appId: old.id };
+      if (window.desk && window.desk.user) {
+        led.createdById = old.createdById || window.desk.user.id;
+        led.createdByName = old.createdByName || window.desk.user.name;
+      }
+      D().ledger.unshift(led);
     }
   }
   persist();

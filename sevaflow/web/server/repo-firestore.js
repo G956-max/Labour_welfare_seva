@@ -73,7 +73,7 @@ async function create() {
       return snap.empty ? undefined : fromUser(snap.docs[0]);
     },
     async lookupCustomerByAadhaar(aadhaar) {
-      const snap = await records.where('coll', '==', 'customers').where('deleted', '==', false).get();
+      const snap = await records.where('coll', '==', 'customers').where('deleted', '==', 0).get();
       for (const doc of snap.docs) {
         const c = JSON.parse(doc.get('data'));
         if (String(c.aadhaar || '').replace(/\D/g, '') === aadhaar) {
@@ -249,6 +249,38 @@ async function create() {
       for (const part of chunk(live.docs.map((d) => ({ ref: d.ref })), MAX_TX_WRITES - 1)) await writeVersioned(part);
       for (const part of chunk(rows, MAX_TX_WRITES - 1)) await writeVersioned(part);
       await meta.doc('receipt').set({ value: receipt });
+    },
+    async restoreScoped(rows, receipt, by, ts, ownerId, docKeys = []) {
+      const writeVersioned = (ops) => db.runTransaction(async (t) => {
+        let v = num(await t.get(meta.doc('version')));
+        for (const op of ops) {
+          v += 1;
+          if (op.ref) t.update(op.ref, { data: null, deleted: 1, version: v });
+          else t.set(recRef(op.coll, op.id), { coll: op.coll, id: op.id, data: JSON.stringify(op.data), version: v, deleted: 0, updatedBy: by, updatedAt: ts });
+        }
+        t.set(meta.doc('version'), { value: v });
+      });
+      const live = await records.where('deleted', '==', 0).get();
+      const parsed = live.docs.map((d) => ({ ref: d.ref, coll: d.get('coll'), id: d.get('id'), data: d.get('data') ? JSON.parse(d.get('data')) : null }));
+      const ownerCustIds = new Set(parsed.filter((r) => r.coll === 'customers' && r.data?.createdById === ownerId).map((r) => r.id));
+      const ownerAppIds = new Set(parsed.filter((r) => r.coll === 'applications' && r.data && ((r.data.customerId && ownerCustIds.has(r.data.customerId)) || (!r.data.customerId && r.data.createdById === ownerId))).map((r) => r.id));
+      const toDel = parsed.filter((r) => {
+        if (r.coll === 'doc') return docKeys.includes(r.id);
+        if (r.coll === 'links') return true;
+        if (!r.data) return false;
+        if (r.coll === 'customers') return ownerCustIds.has(r.id);
+        if (['applications', 'enquiries', 'reminders'].includes(r.coll)) return r.data.customerId ? ownerCustIds.has(r.data.customerId) : r.data.createdById === ownerId;
+        if (r.coll === 'ledger') return r.data.appId ? ownerAppIds.has(r.data.appId) : r.data.createdById === ownerId;
+        return false;
+      }).map((r) => ({ ref: r.ref }));
+      for (const part of chunk(toDel, MAX_TX_WRITES - 1)) await writeVersioned(part);
+      for (const part of chunk(rows, MAX_TX_WRITES - 1)) await writeVersioned(part);
+      if (receipt > 0) {
+        await db.runTransaction(async (t) => {
+          const cur = num(await t.get(meta.doc('receipt')));
+          if (receipt > cur) t.set(meta.doc('receipt'), { value: receipt });
+        });
+      }
     },
   };
   return repo;

@@ -195,6 +195,11 @@ def sanitize_details(raw: Any) -> dict[str, str]:
                 if cleaned and validate_aadhaar_photo(cleaned) is None:
                     out[key] = cleaned
                 continue
+            if key in {"aadhaarPhotoOrigBytes", "aadhaarPhotoBytes"}:
+                digits = re.sub(r"\D", "", str(val))[:12]
+                if digits:
+                    out[key] = digits
+                continue
             limit = 500 if key == "notes" else 120
             cleaned = str(val).strip()[:limit]
             if cleaned:
@@ -211,6 +216,16 @@ def can_manage(actor_role: str, target_role: str) -> bool:
         return target_role in {"manager", "employee"}
     if actor_role == "manager":
         return target_role == "employee"
+    return False
+
+
+def can_manage_user(
+    actor_role: str, actor_id: str, target_role: str, target_created_by: str | None
+) -> bool:
+    if actor_role == "admin":
+        return target_role in {"manager", "employee"}
+    if actor_role == "manager":
+        return target_role == "employee" and target_created_by == actor_id
     return False
 
 

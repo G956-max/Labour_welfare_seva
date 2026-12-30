@@ -616,7 +616,20 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
                                 "paid": "not-a-number",
                                 "handledBy": "Divya Emp",
                                 "createdAt": now_iso,
-                            },
+                            }
+                        ]
+                    }
+                },
+                headers=CSRF,
+            ).status_code
+            == 400
+        )
+        assert (
+            tc.post(
+                "/api/sync",
+                json={
+                    "upserts": {
+                        "applications": [
                             {
                                 "id": "app-p1",
                                 "customerId": "c-emp1",
@@ -641,7 +654,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
             == 200
         )
         lb2 = tc.get("/api/leaderboard").json()
-        assert lb2["topEmployee"]["forms"] == 4
+        assert lb2["topEmployee"]["forms"] == 3
         assert "income" not in str(lb2).lower()
         assert "amount" not in str(lb2).lower()
 

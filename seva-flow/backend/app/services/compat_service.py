@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import qrcode
 from sqlalchemy import delete, func, select
@@ -325,7 +326,11 @@ def list_users_payload(db: Session, actor_role: str, actor_id: str) -> list[dict
     items.sort(key=lambda x: (ROLE_ORDER.get(x["role"], 9), (x["name"] or "").lower()))
     if actor_role == "admin":
         return items
-    return [x for x in items if x["role"] == "employee" or x["id"] == actor_id]
+    return [
+        x
+        for x in items
+        if x["id"] == actor_id or (x["role"] == "employee" and x["created_by"] == actor_id)
+    ]
 
 
 # ---------- hierarchical team visibility ----------
@@ -458,16 +463,31 @@ def lookup_customer_by_aadhaar(
 
 # ---------- collection sync ----------
 def _stamp(actor_name: str, coll: str, rec: dict[str, Any], old: dict[str, Any] | None) -> None:
-    if coll == "applications" and isinstance(rec.get("history"), list):
-        old_len = len(old["history"]) if old and isinstance(old.get("history"), list) else 0
-        for idx, entry in enumerate(rec["history"]):
-            if idx >= old_len and isinstance(entry, dict):
-                entry["by"] = actor_name
-    if coll == "customers" and isinstance(rec.get("notes"), list):
-        old_ids = {n.get("id") for n in ((old or {}).get("notes") or []) if isinstance(n, dict)}
-        for note in rec["notes"]:
-            if isinstance(note, dict) and note.get("id") not in old_ids:
-                note["by"] = actor_name
+    if coll == "applications":
+        old_hist = old.get("history", []) if old and isinstance(old.get("history"), list) else []
+        if isinstance(rec.get("history"), list):
+            added = [
+                {**entry, "by": actor_name}
+                for entry in rec["history"][len(old_hist) :]
+                if isinstance(entry, dict)
+            ]
+            rec["history"] = [*old_hist, *added]
+        elif old_hist:
+            rec["history"] = old_hist
+    if coll == "customers":
+        old_notes = old.get("notes", []) if old and isinstance(old.get("notes"), list) else []
+        if isinstance(rec.get("notes"), list):
+            old_by_id = {
+                n["id"]: n for n in old_notes if isinstance(n, dict) and n.get("id") is not None
+            }
+            rec["notes"] = [
+                old_by_id[n["id"]]
+                if isinstance(n, dict) and n.get("id") in old_by_id
+                else ({**n, "by": actor_name} if isinstance(n, dict) else n)
+                for n in rec["notes"]
+            ]
+        elif old_notes:
+            rec["notes"] = old_notes
 
 
 def get_all_data(db: Session, role: str, user_id: str = "") -> dict[str, Any]:
@@ -478,8 +498,16 @@ def get_all_data(db: Session, role: str, user_id: str = "") -> dict[str, Any]:
     rows = db.execute(select(SyncRecord).where(SyncRecord.deleted == 0)).scalars().all()
     allowed_ids = _allowed_creator_ids(db, role, user_id)
     vis_cust_ids, vis_app_ids = _build_visibility_sets(rows, allowed_ids)
+    my_dismissed_key = f"dismissed:{user_id}"
     for row in rows:
         data = json.loads(row.data) if row.data else None
+        if row.coll == "doc":
+            if row.id not in ("settings", my_dismissed_key):
+                continue
+            vis = visible_record(role, row.coll, data)
+            if vis is not None:
+                out["docs"]["dismissed" if row.id == my_dismissed_key else row.id] = vis
+            continue
         if not _is_record_visible_to_scope(
             row.coll, row.id, data, allowed_ids, vis_cust_ids, vis_app_ids
         ):
@@ -487,9 +515,7 @@ def get_all_data(db: Session, role: str, user_id: str = "") -> dict[str, Any]:
         vis = visible_record(role, row.coll, data)
         if vis is None:
             continue
-        if row.coll == "doc":
-            out["docs"][row.id] = vis
-        elif row.coll in out:
+        if row.coll in out:
             out[row.coll].append(vis)
     return out
 
@@ -505,6 +531,7 @@ def get_changes_since(
         else []
     )
     vis_cust_ids, vis_app_ids = _build_visibility_sets(live_rows, allowed_ids)
+    my_dismissed_key = f"dismissed:{user_id}"
     stmt = (
         select(SyncRecord)
         .where(SyncRecord.version > since_version, SyncRecord.version <= version)
@@ -512,20 +539,20 @@ def get_changes_since(
     )
     records = []
     for row in db.execute(stmt).scalars():
+        if row.coll == "doc" and row.id not in ("settings", my_dismissed_key):
+            continue
+        mapped_id = "dismissed" if (row.coll == "doc" and row.id == my_dismissed_key) else row.id
         if row.deleted:
-            # Do not leak tombstones for records outside this user's team scope.
-            if allowed_ids is not None and row.coll in (*_SCOPED_COLLS, "ledger"):
-                continue
-            records.append({"coll": row.coll, "id": row.id, "deleted": True, "data": None})
+            records.append({"coll": row.coll, "id": mapped_id, "deleted": True, "data": None})
         else:
             raw_data = json.loads(row.data) if row.data else None
-            if not _is_record_visible_to_scope(
+            if row.coll != "doc" and not _is_record_visible_to_scope(
                 row.coll, row.id, raw_data, allowed_ids, vis_cust_ids, vis_app_ids
             ):
                 continue
             vis = visible_record(role, row.coll, raw_data)
             if vis is not None:
-                records.append({"coll": row.coll, "id": row.id, "deleted": False, "data": vis})
+                records.append({"coll": row.coll, "id": mapped_id, "deleted": False, "data": vis})
     return {"version": version, "records": records}
 
 
@@ -564,7 +591,9 @@ _DOC_MAX_BYTES = 50 * 1024  # 50 KB binary limit
 _DOC_DATA_URL_RE = re.compile(r"^data:image/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$")
 
 
-def _validate_customer_documents(docs: object, *, required_all: bool) -> None:
+def _validate_customer_documents(
+    docs: object, *, required_all: bool, old_docs: object = None
+) -> None:
     """Validate customer KYC document images are valid base64 images <= 50 KB each."""
     if docs is None:
         if required_all:
@@ -583,9 +612,16 @@ def _validate_customer_documents(docs: object, *, required_all: bool) -> None:
             )
     for key, label in _REQUIRED_CUSTOMER_DOCS:
         item = docs.get(key)
+        had_old = bool(
+            isinstance(old_docs, dict)
+            and isinstance(old_docs.get(key), dict)
+            and old_docs[key].get("dataUrl")
+        )
         if item is None or item == {}:
             if required_all:
                 raise BadCompatPayloadError(f"{label} photo is required for a new customer.")
+            if had_old:
+                raise BadCompatPayloadError(f"{label} photo cannot be removed.")
             continue
         if not isinstance(item, dict):
             raise BadCompatPayloadError(f"Invalid {label} document entry.")
@@ -593,6 +629,8 @@ def _validate_customer_documents(docs: object, *, required_all: bool) -> None:
         if not data_url:
             if required_all:
                 raise BadCompatPayloadError(f"{label} photo is required for a new customer.")
+            if had_old:
+                raise BadCompatPayloadError(f"{label} photo cannot be removed.")
             continue
         if not isinstance(data_url, str) or len(data_url) > 72000:
             raise BadCompatPayloadError(f"{label} photo must be 50 KB or smaller.")
@@ -643,8 +681,8 @@ def _validate_whole_rupee_amount(raw: object, label: str) -> None:
         return
     try:
         val = Decimal(str(raw).strip())
-    except (InvalidOperation, ValueError):
-        return
+    except (InvalidOperation, ValueError) as exc:
+        raise BadCompatPayloadError(f"{label} must be a valid whole rupee amount.") from exc
     if not val.is_finite() or val < 0:
         raise BadCompatPayloadError(f"{label} must be a non-negative whole rupee amount.")
     if val != val.to_integral_value():
@@ -695,7 +733,8 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
             raise ForbiddenCompatError(f"Unknown doc {key}")
         if key == "settings" and user.role != "admin":
             raise ForbiddenCompatError("Only Admin can update Settings.")
-        items.append(("doc", key, val, False, True))
+        doc_id = f"dismissed:{user.id}" if key == "dismissed" else key
+        items.append(("doc", doc_id, val, False, True))
 
     items.sort(key=lambda x: _SYNC_PRIORITY.get(x[0], 4))
     allowed_ids = _allowed_creator_ids(db, user.role, user.id)
@@ -730,8 +769,10 @@ def sync_changes(db: Session, user: User, body: dict[str, Any]) -> int:
             if coll == "customers" and old_data is None:
                 _validate_new_customer(rec)
             elif coll == "customers" and old_data is not None:
-                _validate_customer_documents(rec.get("documents"), required_all=False)
-            if coll == "applications" and old_data is None:
+                _validate_customer_documents(
+                    rec.get("documents"), required_all=False, old_docs=old_data.get("documents")
+                )
+            if coll == "applications":
                 _validate_new_application(rec)
             if user.role == "employee" and coll == "links":
                 raise ForbiddenCompatError("Employees cannot modify links.")
@@ -919,14 +960,20 @@ def generate_upi_qr(
 
 
 # ---------- weekly leaderboard ----------
+try:
+    _APP_TZ: Any = ZoneInfo("Asia/Kolkata")
+except ZoneInfoNotFoundError:
+    _APP_TZ = UTC
+
+
 def _local_date(raw_iso: str | None) -> str:
     if not raw_iso:
-        return date.today().isoformat()
+        return datetime.now(tz=_APP_TZ).date().isoformat()
     try:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_iso):
             return raw_iso
         dt = datetime.fromisoformat(raw_iso.replace("Z", "+00:00"))
-        return dt.astimezone().date().isoformat()
+        return dt.astimezone(_APP_TZ).date().isoformat()
     except ValueError:
         return str(raw_iso)[:10]
 
@@ -1216,6 +1263,7 @@ def export_backup_payload(db: Session, actor_id: str | None = None) -> dict[str,
     """Export only the requesting actor's own records + shared docs (never expose other users)."""
     out: dict[str, Any] = {
         "schema": 1,
+        "scope": "self" if actor_id else "all",
         "exportedAt": utc_now_iso(),
         "counters": {"receipt": get_counter(db, "receipt")},
     }
@@ -1224,30 +1272,45 @@ def export_backup_payload(db: Session, actor_id: str | None = None) -> dict[str,
     rows = db.execute(select(SyncRecord).where(SyncRecord.deleted == 0)).scalars().all()
     allowed_ids = {actor_id} if actor_id else None
     vis_cust_ids, vis_app_ids = _build_visibility_sets(rows, allowed_ids)
+    my_dismissed_key = f"dismissed:{actor_id}" if actor_id else "dismissed"
     for row in rows:
         data = json.loads(row.data) if row.data else None
+        if row.coll == "doc":
+            if row.id == "settings":
+                out["settings"] = data
+            elif row.id == my_dismissed_key:
+                out["dismissed"] = data
+            continue
         if not _is_record_visible_to_scope(
             row.coll, row.id, data, allowed_ids, vis_cust_ids, vis_app_ids
         ):
             continue
-        if row.coll == "doc":
-            out[row.id] = data
-        elif row.coll in out:
+        if row.coll in out:
             out[row.coll].append(data)
     return out
 
 
-def restore_backup_payload(db: Session, body: dict[str, Any], actor_name: str) -> dict[str, Any]:
+def restore_backup_payload(
+    db: Session, body: dict[str, Any], actor_name: str, *, actor_id: str | None = None
+) -> dict[str, Any]:
     ts = utc_now_iso()
     rows: list[tuple[str, str, dict[str, Any]]] = []
+    doc_keys: list[str] = []
     for coll in COLLS:
         for rec in body.get(coll) or []:
             if isinstance(rec, dict) and rec.get("id"):
-                rows.append((coll, str(rec["id"])[:64], rec))
+                copy = dict(rec)
+                if actor_id and coll in (*_SCOPED_COLLS, "ledger"):
+                    copy["createdById"] = actor_id
+                    copy["createdByName"] = actor_name
+                rows.append((coll, str(rec["id"])[:64], copy))
     if body.get("settings"):
         rows.append(("doc", "settings", body["settings"]))
+        doc_keys.append("settings")
     if body.get("dismissed"):
-        rows.append(("doc", "dismissed", body["dismissed"]))
+        dk = f"dismissed:{actor_id}" if actor_id else "dismissed"
+        rows.append(("doc", dk, body["dismissed"]))
+        doc_keys.append(dk)
 
     raw_counter = (
         body.get("counters", {}).get("receipt") if isinstance(body.get("counters"), dict) else 0
@@ -1266,11 +1329,29 @@ def restore_backup_payload(db: Session, body: dict[str, Any], actor_name: str) -
     )
     receipt = max(counter_val, max_app_receipt)
 
-    clear_ver = incr_counter(db, "version")
-    for live in db.execute(select(SyncRecord).where(SyncRecord.deleted == 0)).scalars():
-        live.data = None
-        live.deleted = 1
-        live.version = clear_ver
+    if actor_id:
+        live_rows = db.execute(select(SyncRecord).where(SyncRecord.deleted == 0)).scalars().all()
+        allowed_ids = {actor_id}
+        vis_cust_ids, vis_app_ids = _build_visibility_sets(live_rows, allowed_ids)
+        for live in live_rows:
+            if live.coll == "doc":
+                if live.id not in doc_keys:
+                    continue
+            elif live.coll != "links":
+                parsed = json.loads(live.data) if live.data else None
+                if not _is_record_visible_to_scope(
+                    live.coll, live.id, parsed, allowed_ids, vis_cust_ids, vis_app_ids
+                ):
+                    continue
+            live.data = None
+            live.deleted = 1
+            live.version = incr_counter(db, "version")
+    else:
+        clear_ver = incr_counter(db, "version")
+        for live in db.execute(select(SyncRecord).where(SyncRecord.deleted == 0)).scalars():
+            live.data = None
+            live.deleted = 1
+            live.version = clear_ver
 
     for coll, rid, data in rows:
         ver = incr_counter(db, "version")
@@ -1294,10 +1375,15 @@ def restore_backup_payload(db: Session, body: dict[str, Any], actor_name: str) -
             existing.updated_by = actor_name
             existing.updated_at = ts
 
-    set_counter(db, "receipt", receipt)
+    if actor_id:
+        if receipt > 0:
+            raise_counter(db, "receipt", receipt)
+    else:
+        set_counter(db, "receipt", receipt)
     db.commit()
     return {
         "ok": True,
+        "scope": "self" if actor_id else "all",
         "customers": len(body.get("customers") or []),
         "applications": len(body.get("applications") or []),
     }

@@ -3,7 +3,7 @@
 // - Manager sees OWN team COUNTS ONLY (zero other users' customer details or amounts).
 // - Admin sees ALL staff COUNTS ONLY (zero other users' customer details or amounts).
 // - Weekly Top Performers is count-only for ALL roles.
-import { $, $$, html, fmtDate, money, todayISO } from '../util.js';
+import { $, $$, html, fmtDate, money, todayISO, localDateOf } from '../util.js';
 import { store, STATUSES, STATUS_TA, statusCounts, computeReminders, getCustomer, academicYear, ayLabel, queueList, can, role } from '../store.js';
 import { icon, pill } from '../ui.js';
 import { go } from '../nav.js';
@@ -16,7 +16,7 @@ export function render(el) {
   const r = role();
   const isEmployee = r === 'employee';
   const apps = store.data.applications;
-  const todays = apps.filter((a) => a.createdAt.slice(0, 10) === today);
+  const todays = apps.filter((a) => localDateOf(a.createdAt) === today);
   const collected = store.data.ledger.filter((l) => l.date === today).reduce((s, l) => s + (l.type === 'income' ? l.amount : -l.amount), 0);
   const counts = statusCounts();
   const rems = computeReminders();

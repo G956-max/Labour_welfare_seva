@@ -114,7 +114,7 @@ export function renderLinks(el) {
   const list = store.data.links.filter((l) => !q || `${l.title} ${l.category} ${l.url} ${l.username}`.toLowerCase().includes(q));
   const cats = [...new Set(list.map((l) => l.category || 'Others'))].sort();
   el.innerHTML = String(html`
-    <div class="page-head"><div><h1>Portals & Links <span class="ta">முக்கிய இணைப்புகள்</span></h1><p class="muted">Password-கள் Windows-ன் பாதுகாப்பான encryption-ல் சேமிக்கப்படுகின்றன.</p></div>
+    <div class="page-head"><div><h1>Portals & Links <span class="ta">முக்கிய இணைப்புகள்</span></h1><p class="muted">Password-கள் AES-256-GCM encryption-ல் server database-ல் பாதுகாப்பாக சேமிக்கப்படுகின்றன.</p></div>
       ${can('editLinks') ? html`<button class="btn primary" id="ln-add">${icon('plus')} இணைப்பு சேர்</button>` : ''}</div>
     <div class="toolbar"><div class="search-inline">${icon('search')}<input id="ln-q" placeholder="தேடு…" value="${linkQ}"></div></div>
     ${list.length ? cats.map((cat) => html`<h2 class="h2">${cat}</h2><div class="link-grid">${list.filter((l) => (l.category || 'Others') === cat).map((l) => html`
@@ -182,7 +182,7 @@ export function renderLedger(el) {
     <div class="kpis"><div class="kpi good"><span>வரவு</span><b>${money(inc)}</b></div><div class="kpi bad"><span>செலவு</span><b>${money(exp)}</b></div><div class="kpi accent"><span>நிகர லாபம்</span><b>${money(inc - exp)}</b></div></div>
     <div class="card">${rows.length ? html`<table class="grid"><thead><tr><th>தேதி</th><th>விவரம்</th><th class="num">வரவு</th><th class="num">செலவு</th><th></th></tr></thead><tbody>
       ${rows.map((r) => html`<tr><td>${fmtDate(r.date)}</td><td>${r.note}</td><td class="num good-t">${r.type === 'income' ? money(r.amount) : ''}</td><td class="num bad-t">${r.type === 'expense' ? money(r.amount) : ''}</td>
-        <td class="end">${r.appId ? '' : html`<button class="icon-btn" data-del="${r.id}">${icon('trash')}</button>`}</td></tr>`)}</tbody></table>` : emptyState('பதிவு இல்லை')}</div>`);
+        <td class="end">${r.appId || !can('delete') ? '' : html`<button class="icon-btn" data-del="${r.id}">${icon('trash')}</button>`}</td></tr>`)}</tbody></table>` : emptyState('பதிவு இல்லை')}</div>`);
   $$('#lg-range button').forEach((x) => { x.onclick = () => { lf.range = x.dataset.v; refresh(); }; });
   const fr = $('#lg-from'); if (fr) { fr.onchange = (e) => { lf.from = e.target.value; refresh(); }; $('#lg-to').onchange = (e) => { lf.to = e.target.value; refresh(); }; }
   $('#lg-inc').onclick = () => ledgerForm('income');
@@ -304,8 +304,7 @@ export async function renderSettings(el) {
         <div class="tags" id="st-cats">${s.categories.map((x, i) => html`<span class="tag">${x}<button data-i="${i}">×</button></span>`)}</div>
         <form class="row gap mt" id="st-cat-add"><input name="n" placeholder="Category" class="grow"><button class="btn sm">சேர்</button></form>
         <h3 class="mt">Backup · பாதுகாப்பு</h3>
-        <p class="hint">தினமும் தானியங்கி backup (14 நாள்) data folder-ல் உள்ளது. Pen-drive / Google Drive-க்கு வாரம் ஒருமுறை export செய்யவும்.</p>
-        <p class="hint">Desktop app-ன் backup (.json) file-ஐயும் இங்கே Restore செய்து website-க்கு மாற்றலாம்.</p>
+        <p class="hint">Server PostgreSQL database-ல் பதிவுகள் சேமிக்கப்படுகின்றன. இந்த Backup button உங்கள் சொந்த records + Settings-ஐ மட்டுமே JSON-ஆக export/restore செய்யும் (பிற பணியாளர் பதிவுகள் பாதிக்கப்படாது).</p>
         <div class="row gap wrap"><button class="btn primary" id="bk-exp">${icon('download')} Backup download</button><button class="btn" id="bk-imp">Restore</button></div>
       </section>
 

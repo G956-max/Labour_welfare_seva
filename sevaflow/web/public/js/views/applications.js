@@ -1,5 +1,5 @@
-import { $, $$, html, raw, esc, fmtDate, fmtDateTime, money, formData, debounce, rangeFor, todayISO, toCSV, maskMobile, copyText } from '../util.js';
-import { store, S, STATUSES, STATUS_TA, getApp, saveApp, setStatus, deleteApp, getCustomer, memberOf, enqueue, searchCustomers, reserveReceiptNo, staffList, can } from '../store.js';
+import { $, $$, html, raw, esc, fmtDate, fmtDateTime, money, formData, debounce, rangeFor, todayISO, localDateOf, toCSV, maskMobile, copyText } from '../util.js';
+import { store, S, STATUSES, STATUS_TA, getApp, saveApp, setStatus, deleteApp, getCustomer, memberOf, enqueue, searchCustomers, reserveReceiptNo, staffList, can, flush } from '../store.js';
 import { icon, pill, toast, openDrawer, closeDrawer, confirmBox, emptyState, field, select } from '../ui.js';
 import { go, refresh } from '../nav.js';
 
@@ -10,7 +10,7 @@ function filtered() {
   const [a, b] = rangeFor(f.range, f.from, f.to);
   const q = f.q.trim().toLowerCase();
   return store.data.applications.filter((x) => {
-    const d = x.createdAt.slice(0, 10);
+    const d = localDateOf(x.createdAt);
     if (d < a || d > b) return false;
     if (f.status !== 'all' && x.status !== f.status) return false;
     if (f.service && x.service !== f.service) return false;
@@ -44,7 +44,7 @@ export function renderList(el) {
     const counts = {};
     store.data.applications.forEach(() => {});
     const [a, b] = rangeFor(f.range, f.from, f.to);
-    store.data.applications.forEach((x) => { const d = x.createdAt.slice(0, 10); if (d >= a && d <= b) counts[x.status] = (counts[x.status] || 0) + 1; });
+    store.data.applications.forEach((x) => { const d = localDateOf(x.createdAt); if (d >= a && d <= b) counts[x.status] = (counts[x.status] || 0) + 1; });
     const total = Object.values(counts).reduce((s, n) => s + n, 0);
     $('#st-strip').innerHTML = String(html`<button data-s="all" class="${f.status === 'all' ? 'on' : ''}"><b>${total}</b>அனைத்தும்</button>${STATUSES.map((s) => html`<button data-s="${s}" class="st-${s.toLowerCase()} ${f.status === s ? 'on' : ''}"><b>${counts[s] || 0}</b>${s}</button>`)}`);
     $$('#st-strip button').forEach((btn) => { btn.onclick = () => { f.status = btn.dataset.s; draw(); }; });
@@ -187,13 +187,30 @@ export function openAppForm(pre = {}) {
       form.paid.focus();
       return;
     }
+    const btn = form.querySelector('.btn.primary');
+    btn.disabled = true;
     if (!editing) {
-      const btn = form.querySelector('.btn.primary'); btn.disabled = true;
       try { v.receiptNo = await reserveReceiptNo(); } catch (err) { btn.disabled = false; toast(err.message, 'err'); return; }
     }
     const { toQueue, printNow } = v; delete v.toQueue; delete v.printNow;
+    const prevApp = editing ? JSON.parse(JSON.stringify(editing)) : null;
+    const prevLed = JSON.parse(JSON.stringify(store.data.ledger));
     const saved = saveApp({ ...(editing ? { id: editing.id } : {}), ...v, customerId: cust.id });
     if (toQueue) enqueue(saved.id);
+    const ok = await flush();
+    if (!ok) {
+      if (editing && prevApp) {
+        const idx = store.data.applications.findIndex((x) => x.id === editing.id);
+        if (idx >= 0) store.data.applications[idx] = prevApp;
+      } else {
+        store.data.applications = store.data.applications.filter((x) => x.id !== saved.id);
+      }
+      store.data.ledger = prevLed;
+      store.emit();
+      btn.disabled = false;
+      toast(window.desk.lastError || 'Server-ல் சேமிக்க முடியவில்லை', 'err');
+      return;
+    }
     closeDrawer();
     toast(editing ? 'Application update ஆனது' : `${saved.receiptNo} சேமிக்கப்பட்டது`);
     refresh();
@@ -369,7 +386,7 @@ export function openReceipt(id) {
   $('#rc-print', d).onclick = () => printReceipts([a], { size, showFee, qrMap: showQr && qrDataUrl ? { [a.id]: qrDataUrl } : {} });
   $('#rc-pdf', d).onclick = () => printReceipts([a], { size, showFee, pdf: true, qrMap: showQr && qrDataUrl ? { [a.id]: qrDataUrl } : {} });
   $('#rc-wa', d).onclick = () => {
-    const msg = `${S().centerName}\nரசீது ${a.receiptNo}\n${a.service}${a.ackNo ? '\nAck: ' + a.ackNo : ''}${showFee ? '\nகட்டணம்: ' + money(a.paid) : ''}\nதேதி: ${fmtDate(a.createdAt)}\nநன்றி!`;
+    const msg = `${S().centerName}\nரசீது ${a.receiptNo}\n${a.service}${a.ackNo ? '\nAck: ' + a.ackNo : ''}${showFee ? '\nகட்டணம்: ' + money(appPayAmount(a)) : ''}\nதேதி: ${fmtDate(a.createdAt)}\nநன்றி!`;
     window.desk.open(`https://wa.me/91${c?.mobile || ''}?text=${encodeURIComponent(msg)}`);
   };
 }

@@ -24,7 +24,7 @@ function encrypt(text) {
 }
 function decrypt(blob) {
   if (!blob) return '';
-  if (!blob.startsWith('gcm:')) return null;
+  if (typeof blob !== 'string' || !blob.startsWith('gcm:')) return null;
   const key = secretKey();
   try {
     const b = Buffer.from(blob.slice(4), 'base64');

@@ -78,7 +78,7 @@ const REQUIRED_CUSTOMER_DOCS = [
 const DOC_MAX_BYTES = 50 * 1024; // 50 KB binary limit
 const DOC_DATA_URL_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
 
-function validateCustomerDocuments(docs, requiredAll) {
+function validateCustomerDocuments(docs, requiredAll, oldDocs = null) {
   if (docs === undefined || docs === null) {
     if (requiredAll) throw new BadRequest('Aadhaar, Ration Card, Welfare Card, and Bank Passbook photos are required.');
     return;
@@ -94,8 +94,10 @@ function validateCustomerDocuments(docs, requiredAll) {
   }
   for (const [key, label] of REQUIRED_CUSTOMER_DOCS) {
     const item = docs[key];
+    const hadOld = !!(oldDocs && typeof oldDocs === 'object' && oldDocs[key] && oldDocs[key].dataUrl);
     if (item === undefined || item === null) {
       if (requiredAll) throw new BadRequest(`${label} photo is required for a new customer.`);
+      if (hadOld) throw new BadRequest(`${label} photo cannot be removed.`);
       continue;
     }
     if (typeof item !== 'object' || Array.isArray(item)) {
@@ -103,6 +105,7 @@ function validateCustomerDocuments(docs, requiredAll) {
     }
     if (!item.dataUrl) {
       if (requiredAll) throw new BadRequest(`${label} photo is required for a new customer.`);
+      if (hadOld) throw new BadRequest(`${label} photo cannot be removed.`);
       continue;
     }
     if (typeof item.dataUrl !== 'string' || item.dataUrl.length > 72000) {
@@ -116,15 +119,25 @@ function validateCustomerDocuments(docs, requiredAll) {
     }
   }
 }
-// Stamp server-side identity on newly added history / note entries.
+// Preserve prior audit entries and stamp server-side identity on newly added history / note entries.
 function stamp(user, coll, rec, old) {
   if (coll === 'applications' && Array.isArray(rec.history)) {
-    const oldLen = old && Array.isArray(old.history) ? old.history.length : 0;
-    rec.history.forEach((x, i) => { if (i >= oldLen && x) x.by = user.name; });
+    const oldHist = old && Array.isArray(old.history) ? old.history : [];
+    const added = rec.history.slice(oldHist.length).filter(Boolean).map((x) => ({ ...x, by: user.name }));
+    rec.history = [...oldHist, ...added];
+  } else if (coll === 'applications' && old && Array.isArray(old.history)) {
+    rec.history = old.history;
   }
   if (coll === 'customers' && Array.isArray(rec.notes)) {
-    const oldIds = new Set(((old && old.notes) || []).map((n) => n.id));
-    rec.notes.forEach((n) => { if (n && !oldIds.has(n.id)) n.by = user.name; });
+    const oldNotes = old && Array.isArray(old.notes) ? old.notes : [];
+    const oldById = new Map(oldNotes.filter((n) => n && n.id).map((n) => [n.id, n]));
+    rec.notes = rec.notes.map((n) => {
+      if (!n) return n;
+      if (n.id && oldById.has(n.id)) return oldById.get(n.id);
+      return { ...n, by: user.name };
+    });
+  } else if (coll === 'customers' && old && Array.isArray(old.notes)) {
+    rec.notes = old.notes;
   }
   return rec;
 }
@@ -133,8 +146,7 @@ function validateWholeRupee(raw, label) {
   if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return;
   const s = String(raw).trim();
   const n = Number(s);
-  if (!Number.isFinite(n)) return;
-  if (n < 0 || !Number.isInteger(n)) {
+  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
     throw new BadRequest(`${label} must be in whole rupees only (no paise).`);
   }
 }
@@ -145,7 +157,7 @@ function validateNewApplication(rec) {
 }
 
 // Turn a /api/sync body into a flat list of record changes (validated for shape).
-function syncItems(body, role) {
+function syncItems(body, role, userId) {
   const items = [];
   for (const [coll, recs] of Object.entries(body.upserts || {})) {
     if (!COLLS.includes(coll) || !Array.isArray(recs)) throw new Forbidden(`Unknown collection ${coll}`);
@@ -162,7 +174,8 @@ function syncItems(body, role) {
   for (const [key, val] of Object.entries(body.docs || {})) {
     if (!DOCS.includes(key)) throw new Forbidden(`Unknown doc ${key}`);
     if (key === 'settings' && role !== 'admin') throw new Forbidden('Settings-ஐ Admin மட்டுமே மாற்ற முடியும்');
-    items.push({ coll: 'doc', id: key, rec: val, isDoc: true });
+    const docId = key === 'dismissed' ? `dismissed:${userId}` : key;
+    items.push({ coll: 'doc', id: docId, rec: val, isDoc: true });
   }
   return items;
 }
@@ -237,8 +250,8 @@ const computeChange = (user, scope) => (it, old) => {
     throw new Forbidden('Employee-க்கு இணைப்புகளை மாற்ற அனுமதி இல்லை');
   }
   if (it.coll === 'customers' && !old) validateNewCustomer(rec);
-  else if (it.coll === 'customers' && old) validateCustomerDocuments(rec.documents, false);
-  if (it.coll === 'applications' && !old) validateNewApplication(rec);
+  else if (it.coll === 'customers' && old) validateCustomerDocuments(rec.documents, false, old.documents);
+  if (it.coll === 'applications') validateNewApplication(rec);
   if (SCOPED_COLLS.includes(it.coll) || it.coll === 'ledger') {
     if (!old) {
       rec.createdById = user.id;
@@ -273,9 +286,12 @@ function createApp({ serveStatic = true } = {}) {
   app.set('trust proxy', process.env.TRUST_PROXY === '1' || !!process.env.VERCEL);
   app.disable('x-powered-by');
   app.use((req, res, next) => {
-    // On Netlify/Vercel the edge sets these headers, so login throttling tracks real client IPs.
+    // On Netlify/Vercel only trust the platform's own client IP header to prevent spoofing.
     const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    req.clientIp = req.headers['x-nf-client-connection-ip'] || req.headers['x-vercel-forwarded-for'] || fwd || req.ip;
+    req.clientIp = (process.env.NETLIFY && req.headers['x-nf-client-connection-ip'])
+      || (process.env.VERCEL && req.headers['x-vercel-forwarded-for'])
+      || fwd
+      || req.ip;
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'same-origin');
@@ -344,7 +360,8 @@ function createApp({ serveStatic = true } = {}) {
     if (!A.verifyPassword(String(current || ''), u.pass_hash)) return res.status(400).json({ error: 'தற்போதைய password தவறு' });
     const err = A.validatePassword(next);
     if (err) return res.status(400).json({ error: err });
-    await r.updateUser(u.id, { pass_hash: A.hashPassword(next) });
+    await r.updateUser(u.id, { pass_hash: A.hashPassword(next) }, { killSessions: true });
+    await A.createSession(res, req, u.id);
     res.json({ ok: true });
   }));
 
@@ -354,10 +371,9 @@ function createApp({ serveStatic = true } = {}) {
   }));
 
   // ---------- weekly employee & manager-team leaderboard (privacy-safe: no Aadhaar/mobile/bank) ----------
-  const toLocalISO = (d) => {
-    const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
-    return z.toISOString().slice(0, 10);
-  };
+  const APP_TZ = process.env.APP_TZ || 'Asia/Kolkata';
+  const _tzFmt = new Intl.DateTimeFormat('en-CA', { timeZone: APP_TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const toLocalISO = (d) => _tzFmt.format(d);
   const parseLocalISO = (s) => {
     if (!s) return new Date();
     const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T12:00:00` : s);
@@ -556,7 +572,9 @@ function createApp({ serveStatic = true } = {}) {
   app.get('/api/users', A.requireAuth, A.requireRole('admin', 'manager'), h(async (req, res) => {
     const all = (await (await repo()).listUsers())
       .sort((a, b) => (ROLE_ORDER[a.role] - ROLE_ORDER[b.role]) || a.name.localeCompare(b.name));
-    const list = req.user.role === 'admin' ? all : all.filter((u) => u.role === 'employee' || u.id === req.user.id);
+    const list = req.user.role === 'admin'
+      ? all
+      : all.filter((u) => u.id === req.user.id || (u.role === 'employee' && u.created_by === req.user.id));
     res.json({ users: list });
   }));
 
@@ -589,12 +607,14 @@ function createApp({ serveStatic = true } = {}) {
       }
       if (match) break;
     }
+    const dupVisible = !dup || req.user.role === 'admin' || dup.id === req.user.id || (dup.role === 'employee' && dup.created_by === req.user.id);
+    const dupInfo = dup ? (dupVisible ? { id: dup.id, name: dup.name, username: dup.username, role: dup.role } : { exists: true, role: dup.role }) : null;
     if (match) {
       return res.json({
         found: true,
         checksumValid,
         source: match.source,
-        duplicateUser: dup ? { id: dup.id, name: dup.name, username: dup.username, role: dup.role } : null,
+        duplicateUser: dupInfo,
         profile: match.profile,
         externalKycConfigured: false,
         message: match.source === 'family'
@@ -606,11 +626,11 @@ function createApp({ serveStatic = true } = {}) {
       found: false,
       checksumValid,
       source: null,
-      duplicateUser: dup ? { id: dup.id, name: dup.name, username: dup.username, role: dup.role } : null,
-      profile: dup ? { name: dup.name || '', mobile: dup.mobile || '', dob: dup.dob || '', gender: dup.gender || '', address: dup.address || '', details: dup.details || {} } : null,
+      duplicateUser: dupInfo,
+      profile: (dup && dupVisible) ? { name: dup.name || '', mobile: dup.mobile || '', dob: dup.dob || '', gender: dup.gender || '', address: dup.address || '', details: dup.details || {} } : null,
       externalKycConfigured: false,
       message: dup
-        ? `இந்த Aadhaar எண் ஏற்கனவே "${dup.name}" (${dup.role}) கணக்கில் உள்ளது.`
+        ? (dupVisible ? `இந்த Aadhaar எண் ஏற்கனவே "${dup.name}" (${dup.role}) கணக்கில் உள்ளது.` : 'இந்த Aadhaar எண் ஏற்கனவே வேறொரு கணக்கில் பதிவு செய்யப்பட்டுள்ளது.')
         : 'உள்ளூர் database-ல் இந்த Aadhaar எண் இல்லை. அரசு UIDAI-இலிருந்து நேரடியாக fetch செய்ய அங்கீகரிக்கப்பட்ட OTP e-KYC API தேவை — இப்போது விவரங்களை கீழே நிரப்பலாம்.',
     });
   }));
@@ -654,7 +674,7 @@ function createApp({ serveStatic = true } = {}) {
     const target = await r.userById(req.params.id);
     if (!target) return res.status(404).json({ error: 'User இல்லை' });
     if (A.isStandardAdmin(target)) return res.status(403).json({ error: 'Admin கணக்கை மாற்ற முடியாது.' });
-    if (!A.canManage(req.user.role, target.role)) return res.status(403).json({ error: 'இந்த user-ஐ மாற்ற அனுமதி இல்லை' });
+    if (!A.canManageUser(req.user, target)) return res.status(403).json({ error: 'இந்த user-ஐ மாற்ற அனுமதி இல்லை' });
     const { name, password, active, aadhaar, mobile, dob, gender, address, photo, signature, details } = req.body || {};
     if (name !== undefined && !String(name).trim()) return res.status(400).json({ error: 'பெயர் தேவை' });
     const pwErr = password ? A.validatePassword(password) : null;
@@ -697,12 +717,18 @@ function createApp({ serveStatic = true } = {}) {
     const vis = buildVisibilitySets(rows, allowedIds);
     const out = { version, docs: {} };
     COLLS.forEach((c) => { out[c] = []; });
+    const myDismissedKey = `dismissed:${req.user.id}`;
     for (const row of rows) {
+      if (row.coll === 'doc') {
+        if (row.id !== 'settings' && row.id !== myDismissedKey) continue;
+        const data = visible(req.user, row.coll, row.data);
+        if (data != null) out.docs[row.id === myDismissedKey ? 'dismissed' : row.id] = data;
+        continue;
+      }
       if (!isRecordInScope(row.coll, row.id, row.data, allowedIds, vis)) continue;
       const data = visible(req.user, row.coll, row.data);
       if (data == null) continue;
-      if (row.coll === 'doc') out.docs[row.id] = data;
-      else if (out[row.coll]) out[row.coll].push(data);
+      if (out[row.coll]) out[row.coll].push(data);
     }
     res.json(out);
   }));
@@ -716,21 +742,25 @@ function createApp({ serveStatic = true } = {}) {
     ]);
     const allowedIds = allowedCreatorIds(req.user, allUsers);
     const vis = buildVisibilitySets(live.rows, allowedIds);
+    const myDismissedKey = `dismissed:${req.user.id}`;
     const records = rows
       .filter((row) => {
-        if (row.deleted) {
-          return !(allowedIds && (SCOPED_COLLS.includes(row.coll) || row.coll === 'ledger'));
-        }
+        if (row.coll === 'doc') return row.id === 'settings' || row.id === myDismissedKey;
+        if (row.deleted) return true; // IDs only (random UIDs, zero PII); client ignores unknown IDs
         return isRecordInScope(row.coll, row.id, row.data, allowedIds, vis);
       })
-      .map((row) => ({ ...row, data: row.deleted ? null : visible(req.user, row.coll, row.data) }))
+      .map((row) => ({
+        ...row,
+        id: row.coll === 'doc' && row.id === myDismissedKey ? 'dismissed' : row.id,
+        data: row.deleted ? null : visible(req.user, row.coll, row.data),
+      }))
       .filter((row) => row.deleted || row.data != null);
     res.json({ version, records });
   }));
 
   app.post('/api/sync', A.requireAuth, h(async (req, res) => {
     try {
-      const items = syncItems(req.body || {}, req.user.role)
+      const items = syncItems(req.body || {}, req.user.role, req.user.id)
         .sort((a, b) => (SYNC_PRIORITY[a.coll] ?? 4) - (SYNC_PRIORITY[b.coll] ?? 4));
       const r = await repo();
       const [allUsers, live] = await Promise.all([r.listUsers(), r.allLive()]);
@@ -814,11 +844,17 @@ function createApp({ serveStatic = true } = {}) {
     const { rows } = await r.allLive();
     const allowedIds = allowedCreatorIds(req.user);
     const vis = buildVisibilitySets(rows, allowedIds);
-    const out = { schema: 1, exportedAt: now(), counters: { receipt: await r.getCounter('receipt') } };
+    const out = { schema: 1, scope: 'self', exportedAt: now(), counters: { receipt: await r.getCounter('receipt') } };
     COLLS.forEach((c) => { out[c] = []; });
+    const myDismissedKey = `dismissed:${req.user.id}`;
     for (const row of rows) {
+      if (row.coll === 'doc') {
+        if (row.id === 'settings') out.settings = row.data;
+        else if (row.id === myDismissedKey) out.dismissed = row.data;
+        continue;
+      }
       if (!isRecordInScope(row.coll, row.id, row.data, allowedIds, vis)) continue;
-      if (row.coll === 'doc') out[row.id] = row.data; else if (out[row.coll]) out[row.coll].push(row.data);
+      if (out[row.coll]) out[row.coll].push(row.data);
     }
     res.setHeader('Content-Disposition', `attachment; filename="maiyam-backup-${now().slice(0, 10)}.json"`);
     res.json(out);
@@ -827,12 +863,28 @@ function createApp({ serveStatic = true } = {}) {
     const b = req.body || {};
     if (!b.schema || !Array.isArray(b.customers)) return res.status(400).json({ error: 'இது Labour Welfare Seva backup file அல்ல' });
     const rows = [];
-    for (const c of COLLS) for (const rec of b[c] || []) if (rec && rec.id) rows.push({ coll: c, id: String(rec.id).slice(0, 64), data: rec });
-    if (b.settings) rows.push({ coll: 'doc', id: 'settings', data: b.settings });
-    if (b.dismissed) rows.push({ coll: 'doc', id: 'dismissed', data: b.dismissed });
+    const docKeys = [];
+    for (const c of COLLS) {
+      for (const rec of b[c] || []) {
+        if (!rec || !rec.id) continue;
+        const copy = { ...rec };
+        if (SCOPED_COLLS.includes(c) || c === 'ledger') {
+          copy.createdById = req.user.id;
+          copy.createdByName = req.user.name;
+        }
+        rows.push({ coll: c, id: String(rec.id).slice(0, 64), data: copy });
+      }
+    }
+    if (b.settings) { rows.push({ coll: 'doc', id: 'settings', data: b.settings }); docKeys.push('settings'); }
+    if (b.dismissed) {
+      const dk = `dismissed:${req.user.id}`;
+      rows.push({ coll: 'doc', id: dk, data: b.dismissed });
+      docKeys.push(dk);
+    }
     const receipt = Math.max(Number(b.counters && b.counters.receipt) || 0, ...(b.applications || []).map((a) => receiptNum(a && a.receiptNo)));
-    await (await repo()).restore(rows, receipt, req.user.name, now());
-    res.json({ ok: true, customers: b.customers.length, applications: (b.applications || []).length });
+    // Scoped restore: NEVER wipes other managers' or employees' records.
+    await (await repo()).restoreScoped(rows, receipt, req.user.name, now(), req.user.id, docKeys);
+    res.json({ ok: true, scope: 'self', customers: b.customers.length, applications: (b.applications || []).length });
   }));
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
@@ -851,6 +903,12 @@ function createApp({ serveStatic = true } = {}) {
 
   // eslint-disable-next-line no-unused-vars
   app.use((err, _req, res, _next) => {
+    if (err && (err.type === 'entity.parse.failed' || (err.status === 400 && err instanceof SyntaxError))) {
+      return res.status(400).json({ error: 'Invalid JSON request body', code: 'BAD_JSON' });
+    }
+    if (err && err.type === 'entity.too.large') {
+      return res.status(413).json({ error: 'Request payload is too large', code: 'PAYLOAD_TOO_LARGE' });
+    }
     console.error(err.cause || err);
     const m = String(err.message || '');
     let msg = 'Server பிழை', code = 'SERVER_ERROR';
