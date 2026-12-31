@@ -17,6 +17,8 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
+from app.services.pdf_fonts import get_pdf_fonts
+
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 _DISCLAIMER = "Management report generated from database records — not an audited statement."
 
@@ -156,6 +158,7 @@ def render_pdf_numbered(
     totals: list[Any] | None = None,
 ) -> bytes:
     """Render a landscape A4 PDF report with page numbers, header metadata & disclaimer."""
+    reg_font, bold_font, _, _ = get_pdf_fonts()
     buf = io.BytesIO()
     pagesize = landscape(A4)
     c = canvas.Canvas(buf, pagesize=pagesize)
@@ -165,11 +168,11 @@ def render_pdf_numbered(
 
     def _draw_header(pno: int) -> float:
         y = height - 16 * mm
-        c.setFont("Helvetica-Bold", 13)
+        c.setFont(bold_font, 13)
         c.setFillColor(colors.HexColor("#0f2b5b"))
         c.drawString(14 * mm, y, f"SevaFlow — {title}")
         y -= 5 * mm
-        c.setFont("Helvetica", 8)
+        c.setFont(reg_font, 8)
         c.setFillColor(colors.HexColor("#475569"))
         c.drawString(
             14 * mm,
@@ -181,7 +184,7 @@ def render_pdf_numbered(
         c.drawString(14 * mm, 9 * mm, _DISCLAIMER)
         y -= 7 * mm
         c.setFillColor(colors.black)
-        c.setFont("Helvetica-Bold", 7.5)
+        c.setFont(bold_font, 7.5)
         for i, col in enumerate(columns):
             c.drawString(14 * mm + i * col_w, y, str(col)[:24])
         y -= 3 * mm
@@ -190,13 +193,13 @@ def render_pdf_numbered(
         return y - 4.5 * mm
 
     y = _draw_header(page_num)
-    c.setFont("Helvetica", 7.5)
+    c.setFont(reg_font, 7.5)
     for r in rows:
         if y < 18 * mm:
             c.showPage()
             page_num += 1
             y = _draw_header(page_num)
-            c.setFont("Helvetica", 7.5)
+            c.setFont(reg_font, 7.5)
         for i, val in enumerate(r):
             c.drawString(14 * mm + i * col_w, y, str(val)[:24])
         y -= 4.5 * mm
@@ -207,7 +210,7 @@ def render_pdf_numbered(
             page_num += 1
             y = _draw_header(page_num)
         c.line(14 * mm, y + 2 * mm, width - 14 * mm, y + 2 * mm)
-        c.setFont("Helvetica-Bold", 7.5)
+        c.setFont(bold_font, 7.5)
         for i, val in enumerate(totals):
             c.drawString(14 * mm + i * col_w, y - 1 * mm, str(val)[:24])
 

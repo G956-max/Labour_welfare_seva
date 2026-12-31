@@ -68,6 +68,7 @@ class PlanChangeRequest(BaseModel):
 
     target_plan_code: str = Field(..., min_length=2, max_length=40)
     confirmed: bool = False
+    paid_invoice_id: str | None = Field(default=None, max_length=64)
 
 
 class CancelSubscriptionRequest(BaseModel):

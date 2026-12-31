@@ -110,10 +110,22 @@ export async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch (_) { return false; }
 }
 
+export function neutralizeCsvCell(c) {
+  const s = c == null ? '' : String(c);
+  if (s && /^[=+\-@\t\r]/.test(s)) return "'" + s;
+  return s;
+}
+
+export function applyInlineMetrics(root = document) {
+  root.querySelectorAll('[data-w]').forEach((el) => { el.style.width = `${el.dataset.w}%`; });
+  root.querySelectorAll('[data-h]').forEach((el) => { el.style.height = `${el.dataset.h}%`; });
+  root.querySelectorAll('[data-fill]').forEach((el) => { el.style.fill = el.dataset.fill; });
+}
+
 export function toCSV(rows) {
   return rows.map((r) => r.map((c) => {
-    const s = c == null ? '' : String(c);
-    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    const s = neutralizeCsvCell(c);
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }).join(',')).join('\r\n');
 }
 

@@ -1,6 +1,6 @@
 import { $, $$, html, raw, esc, fmtDate, fmtDateTime, money, formData, debounce, rangeFor, todayISO, localDateOf, toCSV, maskMobile, copyText } from '../util.js';
-import { store, S, STATUSES, STATUS_TA, getApp, saveApp, setStatus, deleteApp, getCustomer, memberOf, enqueue, searchCustomers, reserveReceiptNo, staffList, can, flush } from '../store.js';
-import { icon, pill, toast, openDrawer, closeDrawer, confirmBox, emptyState, field, select } from '../ui.js';
+import { store, S, STATUSES, STATUS_TA, getApp, saveApp, setStatus, deleteApp, appPaymentSummary, recordAppPayment, recordAppRefund, getCustomer, memberOf, enqueue, searchCustomers, reserveReceiptNo, staffList, can, flush } from '../store.js';
+import { icon, pill, toast, openDrawer, closeDrawer, confirmBox, emptyState, field, select, clearFieldError, markFieldMissing, clearAllMissing, focusMissing } from '../ui.js';
 import { go, refresh } from '../nav.js';
 
 const f = { q: '', status: 'all', range: 'month', from: '', to: '', service: '' };
@@ -92,7 +92,7 @@ export function openAppForm(pre = {}) {
   if (!editing && a.service) { const s = svcs.find((x) => x.name === a.service); if (s && !a.category) a.category = s.category; }
 
   const d = openDrawer(editing ? `Edit — ${a.receiptNo}` : 'புதிய Application', html`
-    <form id="app-form" class="form">
+    <form id="app-form" class="form" novalidate>
       <div class="fld"><span>Customer<b class="req">*</b></span>
         <div id="cust-pick"></div>
       </div>
@@ -112,6 +112,7 @@ export function openAppForm(pre = {}) {
       <label class="fld"><span>குறிப்பு / Remarks</span><textarea name="remarks" rows="2">${a.remarks || ''}</textarea></label>
       ${editing ? '' : html`<label class="check-row"><input type="checkbox" name="toQueue" ${raw(pre.toQueue ? 'checked' : '')}> Camp queue-ல் சேர் (processing desk-க்கு)</label>
       <label class="check-row"><input type="checkbox" name="printNow" checked> சேமித்ததும் receipt காட்டு</label>`}
+      <div id="app-form-err"></div>
       <div class="form-foot"><button type="button" class="btn ghost" data-cancel>ரத்து</button><button class="btn primary">சேமி <kbd>Ctrl+Enter</kbd></button></div>
     </form>`, { wide: true });
 
@@ -134,7 +135,7 @@ export function openAppForm(pre = {}) {
         const digits = v.replace(/\D/g, '');
         $('#cp-res').innerHTML = String(html`${res.map((c) => html`<button type="button" data-id="${c.id}"><b>${c.name}</b> <small>${c.mobile}</small></button>`)}
           ${v ? html`<button type="button" data-new="1" class="new">+ புதிய customer: ${v}</button>` : ''}`);
-        $$('#cp-res [data-id]').forEach((b) => { b.onclick = () => { cust = getCustomer(b.dataset.id); drawPick(); drawMembers(); }; });
+        $$('#cp-res [data-id]').forEach((b) => { b.onclick = () => { cust = getCustomer(b.dataset.id); clearFieldError($('#cust-pick')); drawPick(); drawMembers(); }; });
         const nb = $('#cp-res [data-new]');
         if (nb) nb.onclick = async () => {
           const { openCustomerForm } = await import('./customers.js');
@@ -163,9 +164,15 @@ export function openAppForm(pre = {}) {
   keepWholeRupees(form.fee);
   keepWholeRupees(form.paid);
   const drawFormQr = debounce(() => {
-    const rawAmt = form.paid.value.trim() !== '' ? form.paid.value : form.fee.value;
-    const amt = Math.round(Number(rawAmt) || 0);
-    renderUpiQrBox(qrBox, amt, form.service.value || (editing ? editing.receiptNo : 'Service Payment'));
+    const fee = Math.round(Number(form.fee.value) || 0);
+    const paidRaw = form.paid.value.trim();
+    const paid = paidRaw !== '' ? Math.round(Number(paidRaw) || 0) : 0;
+    const bal = fee > 0 ? Math.max(0, fee - paid) : 0;
+    if (fee > 0 && paidRaw !== '' && bal === 0) {
+      qrBox.innerHTML = String(html`<div class="note good"><b>Fully Paid ✓</b> — மீதி தொகை இல்லை (₹0). Payment QR தேவையில்லை.</div>`);
+      return;
+    }
+    renderUpiQrBox(qrBox, bal, form.service.value || (editing ? editing.receiptNo : 'Service Payment'), { fee, paid });
   }, 220);
   form.fee.addEventListener('input', drawFormQr);
   form.paid.addEventListener('input', drawFormQr);
@@ -173,18 +180,35 @@ export function openAppForm(pre = {}) {
   drawFormQr();
   form.onkeydown = (e) => { if (e.ctrlKey && e.key === 'Enter') form.requestSubmit(); };
   form.querySelector('[data-cancel]').onclick = closeDrawer;
+  form.addEventListener('input', (e) => { if (e.target && e.target.name) clearFieldError(e.target); });
+  form.addEventListener('change', (e) => { if (e.target && e.target.name) clearFieldError(e.target); });
   form.onsubmit = async (e) => {
     e.preventDefault();
-    if (!cust) { toast('முதலில் customer-ஐ தேர்வு செய்யவும்', 'err'); return; }
+    const errBox = $('#app-form-err', d);
+    if (errBox) errBox.innerHTML = '';
+    clearAllMissing(form);
     const v = formData(form);
+    const missing = [];
+    if (!cust) {
+      markFieldMissing($('#cust-pick'), 'Customer தேர்வு செய்யவும்');
+      missing.push({ el: $('#cust-pick'), label: 'Customer' });
+    }
+    if (!String(v.service || '').trim()) {
+      markFieldMissing(form.service, 'Service கட்டாயம் நிரப்பவும்');
+      missing.push({ el: form.service, label: 'Service' });
+    }
     if (v.fee !== '' && !/^[0-9]+$/.test(String(v.fee).trim())) {
-      toast('தொகை முழு ரூபாயில் மட்டுமே இருக்க வேண்டும் (பைசா வேண்டாம்)', 'err');
-      form.fee.focus();
-      return;
+      markFieldMissing(form.fee, 'முழு ரூபாய் மட்டும் (பைசா வேண்டாம்)');
+      missing.push({ el: form.fee, label: 'தொகை / Amount' });
     }
     if (v.paid !== '' && !/^[0-9]+$/.test(String(v.paid).trim())) {
-      toast('பெற்ற தொகை முழு ரூபாயில் மட்டுமே இருக்க வேண்டும் (பைசா வேண்டாம்)', 'err');
-      form.paid.focus();
+      markFieldMissing(form.paid, 'முழு ரூபாய் மட்டும் (பைசா வேண்டாம்)');
+      missing.push({ el: form.paid, label: 'பெற்றது / Paid' });
+    }
+    if (missing.length) {
+      if (errBox) errBox.innerHTML = String(html`<div class="missing-summary"><b>⚠ ${missing.length} இடங்கள் நிரப்பப்படவில்லை / தவறாக உள்ளன</b> — சிவப்பு நிறத்தில் highlight செய்யப்பட்டுள்ளது.<small>${missing.map((m) => m.label).join(', ')}</small></div>`);
+      toast(`${missing.length} இடங்களை நிரப்பவும் (சிவப்பு highlight)`, 'err');
+      focusMissing(missing[0].el);
       return;
     }
     const btn = form.querySelector('.btn.primary');
@@ -224,6 +248,8 @@ export function openAppDetail(id) {
   if (!a) return;
   const c = getCustomer(a.customerId);
   const m = memberOf(c, a.memberId);
+  const psum = appPaymentSummary(a);
+  const payHist = Array.isArray(a.payments) ? a.payments : [];
   const d = openDrawer(`${a.receiptNo} · ${a.service}`, html`
     <div class="app-detail">
       <div class="kv-grid">
@@ -231,7 +257,7 @@ export function openAppDetail(id) {
         <div><span>பயனாளி</span><b>${m ? m.name + ' (' + m.relation + ')' : 'சுயம்'}</b></div>
         <div><span>Category</span><b>${a.category || '—'}</b></div>
         <div><span>Ack No</span><b class="mono">${a.ackNo || '—'}</b></div>
-        <div><span>கட்டணம் / பெற்றது</span><b>${money(a.fee)} / ${money(a.paid)}</b></div>
+        <div><span>மொத்த கட்டணம் / Paid / Balance</span><b>${money(psum.fee)} / ${money(psum.netPaid)} / <span class="${psum.balance > 0 ? 'bad-t' : 'good-t'}">${psum.fullyPaid ? 'Fully Paid ✓' : money(psum.balance)}</span></b>${psum.refunded > 0 ? html`<small class="muted">Refunded: ${money(psum.refunded)}</small>` : ''}</div>
         <div><span>Handled by</span><b>${a.handledBy || '—'}</b></div>
         ${a.dueDate ? html`<div><span>கடைசி தேதி</span><b>${fmtDate(a.dueDate)}</b></div>` : ''}
       </div>
@@ -240,7 +266,9 @@ export function openAppDetail(id) {
       <div class="status-buttons">${STATUSES.map((s) => html`<button class="sbtn st-${s.toLowerCase()} ${a.status === s ? 'on' : ''}" data-s="${s}">${s}<small>${STATUS_TA[s]}</small></button>`)}</div>
       <div class="row gap wrap mt">
         <button class="btn primary" id="ad-receipt">${icon('print')} Receipt</button>
-        <button class="btn" id="ad-qr">QR Pay</button>
+        ${psum.balance > 0 ? html`<button class="btn" id="ad-qr">QR Pay (${money(psum.balance)})</button>` : ''}
+        ${psum.balance > 0 ? html`<button class="btn" id="ad-addpay">+ Payment</button>` : ''}
+        ${psum.netPaid > 0 && can('delete') ? html`<button class="btn ghost" id="ad-refund">Refund</button>` : ''}
         <button class="btn" id="ad-edit">${icon('edit')} Edit</button>
         <button class="btn" id="ad-queue" ${raw(a.queue === 'waiting' ? 'disabled' : '')}>${icon('queue')} ${a.queue === 'waiting' ? 'Queue-ல் உள்ளது' : 'Queue-ல் சேர்'}</button>
         <button class="btn" id="ad-wa">${icon('wa')} Status WhatsApp</button>
@@ -248,6 +276,10 @@ export function openAppDetail(id) {
         ${can('delete') ? html`<button class="btn ghost danger" id="ad-del">${icon('trash')}</button>` : ''}
       </div>
       <div id="ad-qr-box" class="qr-pay-box mt" hidden></div>
+      ${payHist.length ? html`<div class="sec">பணம் பெற்ற விவரம் · Payments</div>
+        <table class="grid"><thead><tr><th>தேதி</th><th>வகை</th><th>Method</th><th class="num">தொகை</th><th>குறிப்பு</th></tr></thead><tbody>
+        ${payHist.map((p) => html`<tr><td>${fmtDate(p.date)}</td><td>${p.type === 'refund' ? 'Refund' : 'Payment'}</td><td>${p.method || '—'}</td><td class="num ${p.type === 'refund' ? 'bad-t' : 'good-t'}">${p.type === 'refund' ? '-' : ''}${money(p.amount)}</td><td class="muted">${p.note || ''}</td></tr>`)}
+        </tbody></table>` : ''}
       <div class="sec">வரலாறு · History</div>
       <ol class="timeline">${[...(a.history || [])].reverse().map((h) => html`<li><b>${h.text}</b><small>${h.by || ''} · ${fmtDateTime(h.at)}</small></li>`)}</ol>
     </div>`);
@@ -265,20 +297,56 @@ export function openAppDetail(id) {
     };
   });
   $('#ad-receipt', d).onclick = () => openReceipt(a.id);
-  $('#ad-qr', d).onclick = () => {
+  if ($('#ad-qr', d)) $('#ad-qr', d).onclick = () => {
     const box = $('#ad-qr-box', d);
     box.hidden = !box.hidden;
-    if (!box.hidden) renderUpiQrBox(box, appPayAmount(a), a.receiptNo || a.service);
+    if (!box.hidden) renderUpiQrBox(box, psum.balance, a.receiptNo || a.service, psum);
+  };
+  if ($('#ad-addpay', d)) $('#ad-addpay', d).onclick = async () => {
+    const amtStr = await prompt2(`புதிய Payment தொகை (Balance: ${money(psum.balance)})`, String(psum.balance));
+    if (!amtStr) return;
+    if (!/^[0-9]+$/.test(amtStr.trim())) { toast('முழு ரூபாய் மட்டும் உள்ளிடவும்', 'err'); return; }
+    const method = (await prompt2('Payment method (UPI / CASH / CARD / BANK)', 'UPI')).toUpperCase() || 'UPI';
+    const prevA = JSON.parse(JSON.stringify(a));
+    const prevL = JSON.parse(JSON.stringify(store.data.ledger));
+    try {
+      const nxt = recordAppPayment(a.id, Number(amtStr), { method });
+      const ok = await flush();
+      if (!ok) throw new Error(window.desk.lastError || 'Server save failed');
+      toast(`₹${amtStr} சேமிக்கப்பட்டது · Balance: ${money(nxt.balance)}`);
+      refresh(); openAppDetail(a.id);
+    } catch (err) {
+      Object.assign(a, prevA); store.data.ledger = prevL; store.emit();
+      toast(err.message, 'err');
+    }
+  };
+  if ($('#ad-refund', d)) $('#ad-refund', d).onclick = async () => {
+    const amtStr = await prompt2(`Refund தொகை (Max: ${money(psum.netPaid)})`, '');
+    if (!amtStr) return;
+    if (!/^[0-9]+$/.test(amtStr.trim())) { toast('முழு ரூபாய் மட்டும் உள்ளிடவும்', 'err'); return; }
+    const reason = await prompt2('Refund காரணம்', 'Customer refund');
+    const prevA = JSON.parse(JSON.stringify(a));
+    const prevL = JSON.parse(JSON.stringify(store.data.ledger));
+    try {
+      const nxt = recordAppRefund(a.id, Number(amtStr), { reason });
+      const ok = await flush();
+      if (!ok) throw new Error(window.desk.lastError || 'Server save failed');
+      toast(`Refund ₹${amtStr} பதிவு செய்யப்பட்டது · Balance: ${money(nxt.balance)}`);
+      refresh(); openAppDetail(a.id);
+    } catch (err) {
+      Object.assign(a, prevA); store.data.ledger = prevL; store.emit();
+      toast(err.message, 'err');
+    }
   };
   $('#ad-edit', d).onclick = () => openAppForm({ id: a.id });
   $('#ad-queue', d).onclick = () => { enqueue(a.id); toast('Queue-ல் சேர்க்கப்பட்டது'); refresh(); openAppDetail(a.id); };
   $('#ad-wa', d).onclick = () => {
-    const msg = `வணக்கம் ${c?.name || ''},\nஉங்கள் ${a.service} விண்ணப்பம் (${a.ackNo || a.receiptNo}) நிலை: ${a.status} (${STATUS_TA[a.status]}).\n— ${S().centerName}`;
+    const msg = `வணக்கம் ${c?.name || ''},\nஉங்கள் ${a.service} விண்ணப்பம் (${a.ackNo || a.receiptNo}) நிலை: ${a.status} (${STATUS_TA[a.status]}).${psum.balance > 0 ? `\nமீதி தொகை: ${money(psum.balance)}` : ''}\n— ${S().centerName}`;
     window.desk.open(`https://wa.me/91${c?.mobile || ''}?text=${encodeURIComponent(msg)}`);
   };
   if ($('#ad-del', d)) $('#ad-del', d).onclick = async () => {
-    if (!(await confirmBox(`${a.receiptNo} நிரந்தரமாக நீக்கவா?`, { ok: 'நீக்கு', danger: true }))) return;
-    deleteApp(a.id); closeDrawer(); toast('நீக்கப்பட்டது'); refresh();
+    if (!(await confirmBox(`${a.receiptNo} நீக்கவா? (Cash Book financial history பாதுகாக்கப்படும்)`, { ok: 'நீக்கு', danger: true }))) return;
+    deleteApp(a.id); closeDrawer(); toast('நீக்கப்பட்டது (Financial history preserved)'); refresh();
   };
 }
 
@@ -296,16 +364,21 @@ export function prompt2(label, value = '') {
   });
 }
 
-const appPayAmount = (a) => Math.round((a && a.paid !== '' && a.paid != null ? Number(a.paid) : Number(a?.fee)) || 0);
+// Balance due ONLY (Fee - Net Paid). When fully paid (balance === 0), NO QR is shown!
+const appPayAmount = (a) => appPaymentSummary(a).balance;
 
 // ---------------- UPI Payment QR ----------------
-async function renderUpiQrBox(box, amount, note = '') {
+async function renderUpiQrBox(box, amount, note = '', breakdown = null) {
   if (!box) return;
   const reqId = (Number(box.dataset.qrReq) || 0) + 1;
   box.dataset.qrReq = String(reqId);
   const amt = Math.round(Number(amount) || 0);
+  if (breakdown && breakdown.fee > 0 && amt === 0) {
+    box.innerHTML = String(html`<div class="note good"><b>Fully Paid ✓</b> — கட்டணம்: ${money(breakdown.fee)} · பெற்றது: ${money(breakdown.paid)} · Balance: ₹0 (QR தேவையில்லை).</div>`);
+    return;
+  }
   if (amt <= 0) {
-    box.innerHTML = String(html`<div class="qr-empty"><span class="muted">தொகை (Amount ₹) உள்ளிட்டால் UPI Payment QR இங்கே தானாக வரும்.</span></div>`);
+    box.innerHTML = String(html`<div class="qr-empty"><span class="muted">மீதி தொகை (Balance ₹) இருந்தால் UPI Payment QR இங்கே தானாக வரும்.</span></div>`);
     return;
   }
   box.innerHTML = String(html`<div class="qr-empty"><span class="muted">QR உருவாக்குகிறது…</span></div>`);
@@ -315,8 +388,9 @@ async function renderUpiQrBox(box, amount, note = '') {
     box.innerHTML = String(html`<div class="qr-card">
       <img class="qr-img" src="${res.qrDataUrl}" alt="UPI Payment QR">
       <div class="qr-info">
-        <span class="eyebrow">${res.mode === 'bank' ? 'SCAN & PAY · BANK QR' : 'SCAN & PAY · UPI'}</span>
+        <span class="eyebrow">${res.mode === 'bank' ? 'SCAN & PAY BALANCE · BANK QR' : 'SCAN & PAY BALANCE · UPI'}</span>
         <b class="qr-amt">${money(res.amount)}</b>
+        ${breakdown && breakdown.fee > 0 ? html`<small class="muted">Fee: ${money(breakdown.fee)} · Paid: ${money(breakdown.netPaid ?? breakdown.paid)} · Balance: ${money(amt)}</small>` : ''}
         <small class="mono">${res.displayId || res.upiId}</small>
         <small class="muted">${res.payeeName}</small>
         ${res.warning ? html`<small class="muted">${res.warning}</small>` : ''}
@@ -345,6 +419,8 @@ function receiptHTML(a, { showFee = S().receiptShowFee, qrDataUrl = '' } = {}) {
   const s = S();
   const c = getCustomer(a.customerId) || {};
   const m = memberOf(c, a.memberId);
+  const psum = appPaymentSummary(a);
+  const payHist = Array.isArray(a.payments) ? a.payments : [];
   return html`<div class="receipt">
     <header><img src="${s.logo || '/logo.jpg'}" alt=""><div><h2>${s.centerName}</h2><p>${s.centerAddress}</p>${s.centerPhone ? html`<p>☎ ${s.centerPhone}</p>` : ''}</div></header>
     <div class="r-title"><span>ரசீது / RECEIPT</span><b>${a.receiptNo}</b></div>
@@ -357,9 +433,16 @@ function receiptHTML(a, { showFee = S().receiptShowFee, qrDataUrl = '' } = {}) {
       ${a.category ? html`<tr><td>வகை</td><td>${a.category}</td></tr>` : ''}
       ${a.ackNo ? html`<tr><td>Ack No</td><td>${a.ackNo}</td></tr>` : ''}
       <tr><td>நிலை</td><td>${a.status}</td></tr>
-      ${showFee ? html`<tr class="amt"><td>கட்டணம்</td><td>${money(appPayAmount(a))}</td></tr>` : ''}
+      ${showFee ? html`
+        <tr><td>மொத்த கட்டணம்</td><td>${money(psum.fee)}</td></tr>
+        <tr><td>பெற்றது</td><td>${money(psum.paid)}</td></tr>
+        ${psum.refunded > 0 ? html`<tr><td>Refund</td><td>-${money(psum.refunded)}</td></tr>` : ''}
+        <tr class="amt"><td>மீதி (Balance)</td><td>${psum.fullyPaid ? 'Fully Paid ✓ (₹0)' : money(psum.balance)}</td></tr>` : ''}
     </table>
-    ${showFee && qrDataUrl ? html`<div class="r-qr"><img src="${qrDataUrl}" alt="UPI QR"><div><b>Scan to Pay ${money(appPayAmount(a))}</b><small>${s.upiId || (s.bankIfsc ? `${s.bankName || 'Bank'} · ${s.bankIfsc}` : '')}</small></div></div>` : ''}
+    ${showFee && payHist.length ? html`<table class="r-pay-hist"><thead><tr><th>தேதி</th><th>விவரம்</th><th class="num">தொகை</th></tr></thead><tbody>
+      ${payHist.map((p) => html`<tr><td>${fmtDate(p.date)}</td><td>${p.type === 'refund' ? 'Refund' : (p.method || 'Payment')}${p.note ? ` · ${p.note}` : ''}</td><td class="num">${p.type === 'refund' ? '-' : ''}${money(p.amount)}</td></tr>`)}
+    </tbody></table>` : ''}
+    ${showFee && psum.balance > 0 && qrDataUrl ? html`<div class="r-qr"><img src="${qrDataUrl}" alt="UPI QR"><div><b>Scan to Pay Balance ${money(psum.balance)}</b><small>${s.upiId || (s.bankIfsc ? `${s.bankName || 'Bank'} · ${s.bankIfsc}` : '')}</small></div></div>` : ''}
     <footer><span>${s.receiptFooter}</span><span>கையொப்பம் ____________</span></footer>
   </div>`;
 }
@@ -399,7 +482,14 @@ export async function printReceipts(apps, { size = S().receiptSize, showFee = S(
   if (bulk) for (let i = 0; i < apps.length; i += 2) pages.push(html`<div class="pg a4 twoup">${receiptHTML(apps[i], { showFee, qrDataUrl: qrMap[apps[i].id] || '' })}${apps[i + 1] ? receiptHTML(apps[i + 1], { showFee, qrDataUrl: qrMap[apps[i + 1].id] || '' }) : ''}</div>`);
   else pages = apps.map((a) => html`<div class="pg ${pageSize.toLowerCase()}">${receiptHTML(a, { showFee, qrDataUrl: qrMap[a.id] || '' })}</div>`);
   area.innerHTML = String(html`${pages}`);
-  $('#page-style').textContent = `@page { size: ${pageSize}; margin: 0; }`;
+  const printCss = `@page { size: ${pageSize}; margin: 0; }`;
+  if ('adoptedStyleSheets' in document && typeof CSSStyleSheet === 'function') {
+    if (!printReceipts._sheet) {
+      printReceipts._sheet = new CSSStyleSheet();
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, printReceipts._sheet];
+    }
+    printReceipts._sheet.replaceSync(printCss);
+  }
   document.body.classList.add('printing');
   try {
     if (pdf) { const p = await window.desk.printPdf({ name: `${apps[0].receiptNo}.pdf`, pageSize }); if (p) toast('PDF சேமிக்கப்பட்டது'); }

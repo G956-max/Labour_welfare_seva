@@ -173,16 +173,20 @@ def _shift_duration_minutes(start: str, end: str, *, is_overnight: bool, break_m
     return net
 
 
-def _centre_local_date(tz_name: str, dt: datetime | None = None) -> date:
+def _centre_local_now(tz_name: str, dt: datetime | None = None) -> datetime:
     now = dt or _utcnow()
     if tz_name == "Asia/Kolkata":
-        return now.astimezone(_IST).date()
+        return now.astimezone(_IST)
     try:
         from zoneinfo import ZoneInfo
 
-        return now.astimezone(ZoneInfo(tz_name)).date()
+        return now.astimezone(ZoneInfo(tz_name))
     except Exception:
-        return now.astimezone(_IST).date()
+        return now.astimezone(_IST)
+
+
+def _centre_local_date(tz_name: str, dt: datetime | None = None) -> date:
+    return _centre_local_now(tz_name, dt).date()
 
 
 def record_employee_audit(
@@ -865,7 +869,15 @@ def check_in(
     sched = db.get(CentreWorkingSchedule, tenant_id)
     tz = sched.timezone if sched else "Asia/Kolkata"
     now = _utcnow()
-    target_date = attendance_date or _centre_local_date(tz, now)
+    local_now = _centre_local_now(tz, now)
+    today_local = local_now.date()
+    target_date = attendance_date or today_local
+    if target_date > today_local:
+        raise AppError(
+            "Cannot check in for a future date.",
+            status_code=422,
+            code="FUTURE_ATTENDANCE_DATE",
+        )
 
     status = "PRESENT"
     start_str = sched.default_start_time if sched else "09:30"
@@ -876,9 +888,8 @@ def check_in(
             start_str = sh.start_time
             grace = sh.grace_minutes
     s_t = _parse_hhmm(start_str)
-    local_now = now.astimezone(_IST)
     grace_cutoff = (local_now.hour * 60 + local_now.minute) - (s_t.hour * 60 + s_t.minute)
-    if attendance_date is None and grace_cutoff > grace:
+    if target_date == today_local and grace_cutoff > grace:
         status = "LATE"
 
     att = EmployeeAttendance(
@@ -941,9 +952,8 @@ def check_out(
 
     sched = db.get(CentreWorkingSchedule, tenant_id)
     now = _utcnow()
-    target_date = attendance_date or _centre_local_date(
-        sched.timezone if sched else "Asia/Kolkata", now
-    )
+    tz = sched.timezone if sched else "Asia/Kolkata"
+    target_date = attendance_date or _centre_local_date(tz, now)
     att = db.execute(
         select(EmployeeAttendance).where(
             EmployeeAttendance.tenant_id == tenant_id,
@@ -951,6 +961,19 @@ def check_out(
             EmployeeAttendance.attendance_date == target_date,
         )
     ).scalar_one_or_none()
+    if att is None and attendance_date is None:
+        # Overnight shift checkout: check previous day's open check-in.
+        prev_att = db.execute(
+            select(EmployeeAttendance).where(
+                EmployeeAttendance.tenant_id == tenant_id,
+                EmployeeAttendance.employee_id == emp.id,
+                EmployeeAttendance.attendance_date == target_date - timedelta(days=1),
+                EmployeeAttendance.check_in_at.is_not(None),
+                EmployeeAttendance.check_out_at.is_(None),
+            )
+        ).scalar_one_or_none()
+        if prev_att is not None:
+            att = prev_att
     if att is None or att.check_in_at is None:
         raise AppError("Check-in record not found for that date.", status_code=404)
     if att.check_out_at is not None:
@@ -1077,6 +1100,7 @@ def apply_leave_request(
     *,
     tenant_id: str,
     actor_user_id: str,
+    actor_role: str = "EMPLOYEE",
     employee_id: str,
     leave_type_id: str,
     start_date: date,
@@ -1094,6 +1118,19 @@ def apply_leave_request(
     ).scalar_one_or_none()
     if emp is None:
         raise NotFoundError("Employee not found.")
+    # Prevent an employee from applying leave using another employee's identity.
+    if emp.user_id != actor_user_id and not has_permission(
+        db,
+        tenant_id=tenant_id,
+        user_id=actor_user_id,
+        role_code=actor_role,
+        permission_code="attendance.correct",
+    ):
+        raise AppError(
+            "You can only apply for leave for your own employee profile.",
+            status_code=403,
+            code="LEAVE_OWNERSHIP_REQUIRED",
+        )
     lt = db.execute(
         select(LeaveType).where(LeaveType.tenant_id == tenant_id, LeaveType.id == leave_type_id)
     ).scalar_one_or_none()
@@ -1117,6 +1154,37 @@ def apply_leave_request(
         )
 
     total_days = Decimal(str((end_date - start_date).days + 1))
+    quota = Decimal(str(lt.annual_quota_days or "0"))
+    if lt.is_paid and quota > ZERO:
+        yr = start_date.year
+        bal = db.execute(
+            select(EmployeeLeaveBalance).where(
+                EmployeeLeaveBalance.tenant_id == tenant_id,
+                EmployeeLeaveBalance.employee_id == employee_id,
+                EmployeeLeaveBalance.leave_type_id == lt.id,
+                EmployeeLeaveBalance.year == yr,
+            )
+        ).scalar_one_or_none()
+        used = Decimal(str(bal.used_days)) if bal else ZERO
+        pending = Decimal(
+            str(
+                db.execute(
+                    select(func.coalesce(func.sum(EmployeeLeaveRequest.total_days), 0)).where(
+                        EmployeeLeaveRequest.tenant_id == tenant_id,
+                        EmployeeLeaveRequest.employee_id == employee_id,
+                        EmployeeLeaveRequest.leave_type_id == lt.id,
+                        EmployeeLeaveRequest.status == "PENDING",
+                    )
+                ).scalar_one()
+            )
+        )
+        allocated = Decimal(str(bal.allocated_days)) if bal else quota
+        if used + pending + total_days > allocated:
+            raise AppError(
+                f"Leave exceeds annual quota ({allocated - used - pending} days remaining).",
+                status_code=409,
+                code="LEAVE_QUOTA_EXCEEDED",
+            )
     req = EmployeeLeaveRequest(
         tenant_id=tenant_id,
         employee_id=employee_id,
@@ -1150,6 +1218,7 @@ def decide_leave_request(
     tenant_id: str,
     leave_id: str,
     actor_user_id: str,
+    actor_role: str = "CENTRE_MANAGER",
     approve: bool,
     decision_reason: str,
     ip_address: str | None = None,
@@ -1166,12 +1235,21 @@ def decide_leave_request(
     if req.status != "PENDING":
         raise AppError(f"Leave request is already {req.status}.", status_code=409)
 
+    emp_target = db.get(CentreEmployee, req.employee_id)
+    if (
+        approve
+        and emp_target is not None
+        and emp_target.user_id == actor_user_id
+        and actor_role != "CENTRE_OWNER"
+    ):
+        raise AppError(
+            "You cannot approve your own leave request.",
+            status_code=403,
+            code="SELF_APPROVAL_FORBIDDEN",
+        )
+
     lt = db.get(LeaveType, req.leave_type_id)
     now = _utcnow()
-    req.status = "APPROVED" if approve else "REJECTED"
-    req.decision_reason = decision_reason.strip()[:400] or None
-    req.decided_by = actor_user_id
-    req.decided_at = now
 
     if approve and lt is not None:
         yr = req.start_date.year
@@ -1194,8 +1272,22 @@ def decide_leave_request(
             )
             db.add(bal)
             db.flush()
-        bal.used_days = Decimal(str(bal.used_days)) + Decimal(str(req.total_days))
+        allocated = Decimal(str(bal.allocated_days))
+        used_now = Decimal(str(bal.used_days))
+        if lt.is_paid and allocated > ZERO and used_now + Decimal(str(req.total_days)) > allocated:
+            raise AppError(
+                "Leave approval exceeds annual leave quota.",
+                status_code=409,
+                code="LEAVE_QUOTA_EXCEEDED",
+            )
+        bal.used_days = used_now + Decimal(str(req.total_days))
 
+    req.status = "APPROVED" if approve else "REJECTED"
+    req.decision_reason = decision_reason.strip()[:400] or None
+    req.decided_by = actor_user_id
+    req.decided_at = now
+
+    if approve and lt is not None:
         cur_day = req.start_date
         while cur_day <= req.end_date:
             att = db.execute(
@@ -1438,6 +1530,8 @@ def generate_payroll(
         adv_plans: list[tuple[EmployeeAdvance, Decimal]] = []
         adv_total = ZERO
         if apply_advance_recovery:
+            # Never recover more than available salary after leave & other deductions.
+            available_for_advance = max(ZERO, gross - leave_ded - od)
             open_advs = (
                 db.execute(
                     select(EmployeeAdvance).where(
@@ -1450,11 +1544,15 @@ def generate_payroll(
                 .all()
             )
             for adv in open_advs:
+                if available_for_advance <= ZERO:
+                    break
                 rem = _money(adv.amount) - _money(adv.recovered_amount)
                 if rem > ZERO:
-                    take = min(rem, _money(adv.monthly_recovery_amount))
-                    adv_plans.append((adv, take))
-                    adv_total += take
+                    take = min(rem, _money(adv.monthly_recovery_amount), available_for_advance)
+                    if take > ZERO:
+                        adv_plans.append((adv, take))
+                        adv_total += take
+                        available_for_advance -= take
 
         total_ded = leave_ded + adv_total + od
         net = max(ZERO, gross - total_ded)
@@ -1667,9 +1765,19 @@ def adjust_payroll(
         pr.other_earnings = _money(pr.other_earnings) + amt
         pr.gross_salary = _money(pr.gross_salary) + amt
     else:
+        proposed_net = max(ZERO, _money(pr.gross_salary) - (_money(pr.total_deductions) + amt))
+        if proposed_net < _money(pr.paid_amount):
+            raise AppError(
+                "Deduction cannot reduce net salary below the already paid amount.",
+                status_code=409,
+                code="ADJUSTMENT_BELOW_PAID",
+            )
         pr.other_deductions = _money(pr.other_deductions) + amt
         pr.total_deductions = _money(pr.total_deductions) + amt
     pr.net_salary = max(ZERO, _money(pr.gross_salary) - _money(pr.total_deductions))
+    if pr.status == "PAID" and _money(pr.paid_amount) < _money(pr.net_salary):
+        # Bonus added after salary payment re-opens balance as PARTIALLY_PAID for disbursement.
+        pr.status = "PARTIALLY_PAID"
     record_employee_audit(
         db,
         tenant_id=tenant_id,

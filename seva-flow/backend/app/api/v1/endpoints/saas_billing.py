@@ -230,6 +230,14 @@ def subscription_checkout(
     ),
     db: Session = Depends(get_db),
 ) -> ApiResponse[dict[str, Any]]:
+    if payload.discount_inr and payload.discount_inr > 0:
+        from app.core.exceptions import AppError
+
+        raise AppError(
+            "Client-supplied discounts are not allowed; discounts require server authorization.",
+            status_code=403,
+            code="CLIENT_DISCOUNT_FORBIDDEN",
+        )
     data = svc.create_checkout(
         db,
         settings=request.app.state.settings,
@@ -265,6 +273,7 @@ def upgrade_subscription(
         target_plan_code=payload.target_plan_code,
         change_type="UPGRADE",
         confirmed=payload.confirmed,
+        paid_invoice_id=payload.paid_invoice_id,
         ip_address=client_ip(request),
         request_id=_req_id(request),
     )
@@ -324,6 +333,7 @@ async def subscription_webhook(
     request: Request,
     x_webhook_signature: str | None = Header(default=None, alias="X-Webhook-Signature"),
     x_razorpay_signature: str | None = Header(default=None, alias="X-Razorpay-Signature"),
+    x_webhook_timestamp: str | None = Header(default=None, alias="X-Webhook-Timestamp"),
     db: Session = Depends(get_db),
 ) -> ApiResponse[dict[str, Any]]:
     raw = await request.body()
@@ -335,6 +345,7 @@ async def subscription_webhook(
         provider=provider,
         raw_body=raw,
         signature=sig,
+        timestamp=x_webhook_timestamp or "",
         ip_address=client_ip(request),
         request_id=_req_id(request),
     )

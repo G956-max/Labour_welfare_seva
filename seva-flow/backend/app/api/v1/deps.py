@@ -31,12 +31,15 @@ def _as_utc(dt: datetime) -> datetime:
 
 
 def client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    return (
-        request.headers.get("x-vercel-forwarded-for")
-        or fwd
-        or (request.client.host if request.client else "unknown")
-    )
+    settings: Settings | None = getattr(request.app.state, "settings", None)
+    if settings and settings.trust_proxy_headers:
+        vercel_ip = request.headers.get("x-vercel-forwarded-for", "").split(",")[0].strip()
+        if vercel_ip:
+            return vercel_ip
+        fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if fwd:
+            return fwd
+    return request.client.host if request.client else "unknown"
 
 
 def get_auth_context(request: Request, db: Session = Depends(get_db)) -> AuthContext:

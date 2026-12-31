@@ -6,7 +6,7 @@ import hashlib
 import hmac
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -204,7 +204,9 @@ def test_payments_receipts_refunds_expenses_cash_reports_and_isolation(
     c_a, c_b = env["c_a"], env["c_b"]
     tok_a, tok_b = env["tok_a"], env["tok_b"]
     emp_tok, acc_tok, app_a = env["emp_tok"], env["acc_tok"], env["app_a"]
-    today = datetime.now(tz=UTC).date().isoformat()
+    from datetime import timedelta, timezone
+
+    today = datetime.now(tz=timezone(timedelta(hours=5, minutes=30))).date().isoformat()
 
     # 14. Open daily cash session with Rs. 1000.00 opening balance.
     cs_open = tc.post(

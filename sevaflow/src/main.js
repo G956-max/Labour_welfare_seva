@@ -91,16 +91,41 @@ function createWindow() {
 
 // ---------- data persistence ----------
 function readData() {
+  if (!fs.existsSync(DATA_FILE)) return null;
   try {
-    if (fs.existsSync(DATA_FILE)) return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
   } catch (err) {
-    // Corrupt main file: try the newest backup.
-    const files = fs.existsSync(BACKUP_DIR) ? fs.readdirSync(BACKUP_DIR).filter(f => f.endsWith('.json')).sort().reverse() : [];
-    for (const f of files) {
-      try { return JSON.parse(fs.readFileSync(path.join(BACKUP_DIR, f), 'utf8')); } catch (_) { /* next */ }
+    // NEVER silently load an old backup and overwrite the corrupted primary file.
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const preserved = path.join(DATA_DIR, `maiyam-data.corrupt-${stamp}.json`);
+    try { fs.copyFileSync(DATA_FILE, preserved); } catch (_) { /* keep original intact */ }
+    const backups = fs.existsSync(BACKUP_DIR)
+      ? fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.json')).sort().reverse()
+      : [];
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'error',
+      title: 'Database File Corrupted — Recovery Required',
+      message: 'maiyam-data.json cannot be read. The original corrupted file has been preserved for investigation.',
+      detail: `Preserved copy: ${path.basename(preserved)}\n\n` + (backups.length
+        ? `Latest backup found: ${backups[0]}\nChoose "Restore Backup" to load it, or "Quit Safely" to inspect manually.`
+        : 'No backup files were found. Choose "Quit Safely" to recover manually.'),
+      buttons: backups.length ? ['Quit Safely', 'Restore Latest Backup'] : ['Quit Safely'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (backups.length && choice === 1) {
+      for (const f of backups) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(BACKUP_DIR, f), 'utf8'));
+          if (parsed && parsed.schema) return parsed;
+        } catch (_) { /* try next backup */ }
+      }
+      dialog.showErrorBox('Recovery Failed', 'All backup files are unreadable. Exiting safely to prevent data loss.');
     }
+    quitting = true;
+    app.quit();
+    throw new Error('DATABASE_CORRUPTED_RECOVERY_ABORTED');
   }
-  return null;
 }
 
 function dailyBackup() {
@@ -172,8 +197,10 @@ ipcMain.handle('file:pickImage', async () => {
 // ---------- secrets (portal passwords) ----------
 ipcMain.handle('secret:encrypt', (_e, text) => {
   if (!text) return '';
-  if (safeStorage.isEncryptionAvailable()) return 'enc:' + safeStorage.encryptString(text).toString('base64');
-  return 'b64:' + Buffer.from(text, 'utf8').toString('base64');
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('OS secure storage is unavailable; refusing to store plaintext password.');
+  }
+  return 'enc:' + safeStorage.encryptString(text).toString('base64');
 });
 ipcMain.handle('secret:decrypt', (_e, blob) => {
   if (!blob) return '';

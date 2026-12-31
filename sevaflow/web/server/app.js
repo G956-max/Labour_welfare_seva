@@ -9,6 +9,7 @@ const { encrypt, decrypt } = require('./db');
 const A = require('./auth');
 
 const PUBLIC = path.join(__dirname, '..', 'public');
+const APP_HTML = path.join(__dirname, 'pages', 'index.html');
 const COLLS = ['customers', 'applications', 'enquiries', 'links', 'ledger', 'reminders'];
 const DOCS = ['settings', 'dismissed'];
 const ROLE_ORDER = { admin: 0, manager: 1, employee: 2 };
@@ -36,6 +37,7 @@ const setupCodeOk = (v) => !SETUP_CODE || crypto.timingSafeEqual(sha(v), sha(SET
 
 class Forbidden extends Error {}
 class BadRequest extends Error {}
+class Conflict extends Error {}
 
 const REQUIRED_CUSTOMER_FIELDS = [
   ['name', 'Name'], ['mobile', 'Mobile'], ['altMobile', 'Alt Mobile'], ['gender', 'Gender'],
@@ -77,6 +79,40 @@ const REQUIRED_CUSTOMER_DOCS = [
 ];
 const DOC_MAX_BYTES = 50 * 1024; // 50 KB binary limit
 const DOC_DATA_URL_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+
+function summarizeCustomerDocs(c) {
+  if (!c || typeof c !== 'object') return c;
+  const docs = c.documents && typeof c.documents === 'object' ? c.documents : {};
+  const docSummary = {};
+  for (const [k, v] of Object.entries(docs)) {
+    if (v && v.dataUrl) {
+      docSummary[k] = {
+        name: v.name || '',
+        originalName: v.originalName || '',
+        originalBytes: v.originalBytes || 0,
+        sizeBytes: v.sizeBytes || 0,
+        width: v.width || 0,
+        height: v.height || 0,
+        uploadedAt: v.uploadedAt || '',
+        hasFile: true,
+      };
+    }
+  }
+  return { ...c, documents: docSummary };
+}
+
+function mergePreservedCustomerDocs(docs, oldDocs) {
+  if (!docs || typeof docs !== 'object' || Array.isArray(docs)) return docs;
+  if (!oldDocs || typeof oldDocs !== 'object') return docs;
+  const merged = { ...docs };
+  for (const [key] of REQUIRED_CUSTOMER_DOCS) {
+    const cur = merged[key];
+    if (cur && typeof cur === 'object' && !cur.dataUrl && cur.hasFile && oldDocs[key] && oldDocs[key].dataUrl) {
+      merged[key] = oldDocs[key];
+    }
+  }
+  return merged;
+}
 
 function validateCustomerDocuments(docs, requiredAll, oldDocs = null) {
   if (docs === undefined || docs === null) {
@@ -234,7 +270,16 @@ function isRecordInScope(coll, id, data, allowedIds, vis) {
 }
 
 // Permission checks + server-side fixes for one change, given the stored version (old).
-const computeChange = (user, scope) => (it, old) => {
+const computeChange = (user, scope, baseVersions = null) => (it, old, oldVersion = 0) => {
+  if (baseVersions && typeof baseVersions === 'object') {
+    const key = `${it.coll}:${it.id}`;
+    if (Object.prototype.hasOwnProperty.call(baseVersions, key)) {
+      const want = Number(baseVersions[key]);
+      if (Number.isFinite(want) && oldVersion > want) {
+        throw new Conflict('இந்த பதிவு வேறொரு இடத்தில் புதுப்பிக்கப்பட்டுவிட்டது. Refresh செய்து மீண்டும் முயற்சிக்கவும்.');
+      }
+    }
+  }
   if (it.isDoc) return { data: it.rec };
   if (
     scope.allowedIds &&
@@ -250,7 +295,10 @@ const computeChange = (user, scope) => (it, old) => {
     throw new Forbidden('Employee-க்கு இணைப்புகளை மாற்ற அனுமதி இல்லை');
   }
   if (it.coll === 'customers' && !old) validateNewCustomer(rec);
-  else if (it.coll === 'customers' && old) validateCustomerDocuments(rec.documents, false, old.documents);
+  else if (it.coll === 'customers' && old) {
+    rec.documents = mergePreservedCustomerDocs(rec.documents, old.documents);
+    validateCustomerDocuments(rec.documents, false, old.documents);
+  }
   if (it.coll === 'applications') validateNewApplication(rec);
   if (SCOPED_COLLS.includes(it.coll) || it.coll === 'ledger') {
     if (!old) {
@@ -286,8 +334,9 @@ function createApp({ serveStatic = true } = {}) {
   app.set('trust proxy', process.env.TRUST_PROXY === '1' || !!process.env.VERCEL);
   app.disable('x-powered-by');
   app.use((req, res, next) => {
-    // On Netlify/Vercel only trust the platform's own client IP header to prevent spoofing.
-    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    // Only trust proxy forwarding headers when explicitly behind a trusted proxy / platform edge.
+    const trustProxy = process.env.TRUST_PROXY === '1' || !!process.env.VERCEL || !!process.env.NETLIFY;
+    const fwd = trustProxy ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
     req.clientIp = (process.env.NETLIFY && req.headers['x-nf-client-connection-ip'])
       || (process.env.VERCEL && req.headers['x-vercel-forwarded-for'])
       || fwd
@@ -392,7 +441,7 @@ function createApp({ serveStatic = true } = {}) {
     const [allUsers, live] = await Promise.all([r.listUsers(), r.allLive()]);
     const usersById = new Map(allUsers.map((u) => [u.id, u]));
     const byId = new Map();
-    const byName = new Map();
+    const unassignedByName = new Map();
     for (const u of allUsers) {
       const rec = {
         id: u.id, name: u.name, role: u.role, active: !!u.active,
@@ -402,7 +451,6 @@ function createApp({ serveStatic = true } = {}) {
         forms: 0,
       };
       byId.set(u.id, rec);
-      byName.set(String(u.name || '').trim().toLowerCase(), rec);
     }
     const weekApps = live.rows
       .filter((x) => x.coll === 'applications' && x.data)
@@ -416,18 +464,18 @@ function createApp({ serveStatic = true } = {}) {
       if (!row) {
         const name = String(a.handledBy || a.history?.[0]?.by || 'Unassigned').trim() || 'Unassigned';
         const key = name.toLowerCase();
-        if (!byName.has(key)) {
-          byName.set(key, {
+        if (!unassignedByName.has(key)) {
+          unassignedByName.set(key, {
             id: null, name, role: 'employee', active: true, photo: null,
             managerId: null, managerName: null, forms: 0,
           });
         }
-        row = byName.get(key);
+        row = unassignedByName.get(key);
       }
       row.forms++;
     }
 
-    const allStats = [...byName.values()];
+    const allStats = [...byId.values(), ...unassignedByName.values()];
     const employees = allStats
       .filter((u) => u.role === 'employee')
       .sort((a, b) => (b.forms - a.forms) || a.name.localeCompare(b.name))
@@ -711,6 +759,7 @@ function createApp({ serveStatic = true } = {}) {
 
   // ================= data =================
   app.get('/api/data', A.requireAuth, h(async (req, res) => {
+    const includeDocs = req.query.includeDocs !== '0';
     const r = await repo();
     const [allUsers, { version, rows }] = await Promise.all([r.listUsers(), r.allLive()]);
     const allowedIds = allowedCreatorIds(req.user, allUsers);
@@ -726,19 +775,96 @@ function createApp({ serveStatic = true } = {}) {
         continue;
       }
       if (!isRecordInScope(row.coll, row.id, row.data, allowedIds, vis)) continue;
-      const data = visible(req.user, row.coll, row.data);
+      let data = visible(req.user, row.coll, row.data);
       if (data == null) continue;
+      if (row.coll === 'customers' && !includeDocs) data = summarizeCustomerDocs(data);
       if (out[row.coll]) out[row.coll].push(data);
     }
     res.json(out);
   }));
 
+  app.get('/api/customers/:id/documents', A.requireAuth, h(async (req, res) => {
+    const id = String(req.params.id || '');
+    const r = await repo();
+    const [allUsers, { rows }] = await Promise.all([r.listUsers(), r.allLive()]);
+    const allowedIds = allowedCreatorIds(req.user, allUsers);
+    const vis = buildVisibilitySets(rows, allowedIds);
+    const row = rows.find((x) => x.coll === 'customers' && x.id === id);
+    if (!row || !isRecordInScope('customers', row.id, row.data, allowedIds, vis)) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+    res.json({ id, documents: (row.data && row.data.documents) || {} });
+  }));
+
+  app.get('/api/customers/:id/documents/:docKey', A.requireAuth, h(async (req, res) => {
+    const id = String(req.params.id || '');
+    const docKey = String(req.params.docKey || '');
+    if (!REQUIRED_CUSTOMER_DOCS.some(([k]) => k === docKey)) {
+      return res.status(404).json({ error: 'Unknown document key' });
+    }
+    const r = await repo();
+    const [allUsers, { rows }] = await Promise.all([r.listUsers(), r.allLive()]);
+    const allowedIds = allowedCreatorIds(req.user, allUsers);
+    const vis = buildVisibilitySets(rows, allowedIds);
+    const row = rows.find((x) => x.coll === 'customers' && x.id === id);
+    if (!row || !isRecordInScope('customers', row.id, row.data, allowedIds, vis)) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+    const doc = row.data && row.data.documents && row.data.documents[docKey];
+    if (!doc || !doc.dataUrl) return res.status(404).json({ error: 'Document not found' });
+    res.json({ id, docKey, document: doc });
+  }));
+
+  app.get('/api/version', A.requireAuth, h(async (_req, res) => {
+    const r = await repo();
+    const version = r.getVersion ? await r.getVersion() : await r.getCounter('version');
+    res.json({ version });
+  }));
+
+  app.get('/api/records/:coll', A.requireAuth, h(async (req, res) => {
+    const coll = String(req.params.coll || '');
+    if (!COLLS.includes(coll)) return res.status(404).json({ error: 'Unknown collection' });
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const includeDocs = req.query.includeDocs !== '0';
+    const r = await repo();
+    const [allUsers, { version, rows }] = await Promise.all([r.listUsers(), r.allLive()]);
+    const allowedIds = allowedCreatorIds(req.user, allUsers);
+    const vis = buildVisibilitySets(rows, allowedIds);
+    let items = rows
+      .filter((row) => row.coll === coll && isRecordInScope(row.coll, row.id, row.data, allowedIds, vis))
+      .map((row) => visible(req.user, row.coll, row.data))
+      .filter((d) => d != null);
+    if (q) {
+      items = items.filter((d) => JSON.stringify({
+        name: d.name, mobile: d.mobile, cardNo: d.cardNo, receiptNo: d.receiptNo, ackNo: d.ackNo, service: d.service, note: d.note,
+      }).toLowerCase().includes(q));
+    }
+    const total = items.length;
+    let page = items.slice(offset, offset + limit);
+    if (coll === 'customers' && !includeDocs) {
+      page = page.map((c) => {
+        const docs = c.documents && typeof c.documents === 'object' ? c.documents : {};
+        const docSummary = Object.fromEntries(Object.entries(docs).map(([k, v]) => [k, v && v.dataUrl ? { name: v.name, sizeBytes: v.sizeBytes, uploadedAt: v.uploadedAt, hasFile: true } : null]));
+        return { ...c, documents: docSummary };
+      });
+    }
+    res.json({ version, total, limit, offset, items: page });
+  }));
+
   app.get('/api/changes', A.requireAuth, h(async (req, res) => {
     const r = await repo();
+    const sinceV = Number(req.query.since) || 0;
+    const currentV = r.getVersion ? await r.getVersion() : await r.getCounter('version');
+    // Fast-path: avoid full table scan when nothing changed since client's last sync!
+    if (sinceV >= currentV) {
+      return res.json({ version: currentV, records: [] });
+    }
     const [allUsers, live, { version, rows }] = await Promise.all([
       r.listUsers(),
       r.allLive(),
-      r.since(Number(req.query.since) || 0),
+      r.since(sinceV),
     ]);
     const allowedIds = allowedCreatorIds(req.user, allUsers);
     const vis = buildVisibilitySets(live.rows, allowedIds);
@@ -760,17 +886,19 @@ function createApp({ serveStatic = true } = {}) {
 
   app.post('/api/sync', A.requireAuth, h(async (req, res) => {
     try {
-      const items = syncItems(req.body || {}, req.user.role, req.user.id)
+      const body = req.body || {};
+      const items = syncItems(body, req.user.role, req.user.id)
         .sort((a, b) => (SYNC_PRIORITY[a.coll] ?? 4) - (SYNC_PRIORITY[b.coll] ?? 4));
       const r = await repo();
       const [allUsers, live] = await Promise.all([r.listUsers(), r.allLive()]);
       const allowedIds = allowedCreatorIds(req.user, allUsers);
       const scope = { allowedIds, vis: buildVisibilitySets(live.rows, allowedIds) };
-      const version = await r.sync(items, computeChange(req.user, scope), req.user.name, now());
+      const version = await r.sync(items, computeChange(req.user, scope, body.baseVersions || null), req.user.name, now());
       res.json({ version });
     } catch (e) {
       if (e instanceof BadRequest) return res.status(400).json({ error: e.message });
       if (e instanceof Forbidden) return res.status(403).json({ error: e.message });
+      if (e instanceof Conflict) return res.status(409).json({ error: e.message, code: 'VERSION_CONFLICT' });
       throw e;
     }
   }));
@@ -838,13 +966,18 @@ function createApp({ serveStatic = true } = {}) {
   app.post('/api/secret/encrypt', A.requireAuth, A.requireRole('admin', 'manager'), (req, res) => res.json({ blob: encrypt(req.body && req.body.text) }));
   app.post('/api/secret/decrypt', A.requireAuth, A.requireRole('admin', 'manager'), (req, res) => res.json({ text: decrypt(req.body && req.body.blob) }));
 
-  // ---------- backup / restore (admin) ----------
+  // ---------- backup / restore (admin, integrity-checked, optional AES-256-GCM encryption) ----------
+  const backupChecksum = (obj) => {
+    const clean = { ...obj };
+    delete clean.checksumSha256;
+    return crypto.createHash('sha256').update(JSON.stringify(clean)).digest('hex');
+  };
   app.get('/api/backup', A.requireAuth, A.requireRole('admin'), h(async (req, res) => {
     const r = await repo();
     const { rows } = await r.allLive();
     const allowedIds = allowedCreatorIds(req.user);
     const vis = buildVisibilitySets(rows, allowedIds);
-    const out = { schema: 1, scope: 'self', exportedAt: now(), counters: { receipt: await r.getCounter('receipt') } };
+    const out = { schema: 2, scope: 'self', exportedAt: now(), counters: { receipt: await r.getCounter('receipt') } };
     COLLS.forEach((c) => { out[c] = []; });
     const myDismissedKey = `dismissed:${req.user.id}`;
     for (const row of rows) {
@@ -856,12 +989,27 @@ function createApp({ serveStatic = true } = {}) {
       if (!isRecordInScope(row.coll, row.id, row.data, allowedIds, vis)) continue;
       if (out[row.coll]) out[row.coll].push(row.data);
     }
+    out.checksumSha256 = backupChecksum(out);
+    console.info(JSON.stringify({ event: 'BACKUP_EXPORT', actor: req.user.username, customers: out.customers.length, applications: out.applications.length, encrypted: req.query.encrypt === '1', at: now() }));
+    if (req.query.encrypt === '1') {
+      const sealed = encrypt(JSON.stringify(out));
+      res.setHeader('Content-Disposition', `attachment; filename="maiyam-backup-${now().slice(0, 10)}.enc.json"`);
+      return res.json({ format: 'lws-encrypted-backup-v1', exportedAt: now(), blob: sealed });
+    }
     res.setHeader('Content-Disposition', `attachment; filename="maiyam-backup-${now().slice(0, 10)}.json"`);
     res.json(out);
   }));
   app.post('/api/restore', A.requireAuth, A.requireRole('admin'), h(async (req, res) => {
-    const b = req.body || {};
+    let b = req.body || {};
+    if (b.format === 'lws-encrypted-backup-v1' && typeof b.blob === 'string') {
+      const plain = decrypt(b.blob);
+      if (!plain) return res.status(400).json({ error: 'Encrypted backup decrypt செய்ய முடியவில்லை.' });
+      try { b = JSON.parse(plain); } catch (_) { return res.status(400).json({ error: 'Backup JSON படிக்க முடியவில்லை.' }); }
+    }
     if (!b.schema || !Array.isArray(b.customers)) return res.status(400).json({ error: 'இது Labour Welfare Seva backup file அல்ல' });
+    if (b.checksumSha256 && backupChecksum(b) !== b.checksumSha256) {
+      return res.status(400).json({ error: 'Backup integrity checksum mismatch — file சேதமடைந்துள்ளது.' });
+    }
     const rows = [];
     const docKeys = [];
     for (const c of COLLS) {
@@ -882,9 +1030,10 @@ function createApp({ serveStatic = true } = {}) {
       docKeys.push(dk);
     }
     const receipt = Math.max(Number(b.counters && b.counters.receipt) || 0, ...(b.applications || []).map((a) => receiptNum(a && a.receiptNo)));
-    // Scoped restore: NEVER wipes other managers' or employees' records.
-    await (await repo()).restoreScoped(rows, receipt, req.user.name, now(), req.user.id, docKeys);
-    res.json({ ok: true, scope: 'self', customers: b.customers.length, applications: (b.applications || []).length });
+    // Scoped restore: NEVER wipes other managers'/employees' records or newer payment ledger entries.
+    await (await repo()).restoreScoped(rows, receipt, req.user.name, now(), req.user.id, docKeys, { preserveNewerLedger: true });
+    console.info(JSON.stringify({ event: 'BACKUP_RESTORE', actor: req.user.username, customers: b.customers.length, applications: (b.applications || []).length, at: now() }));
+    res.json({ ok: true, scope: 'self', preserveNewerLedger: true, customers: b.customers.length, applications: (b.applications || []).length });
   }));
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
@@ -897,7 +1046,7 @@ function createApp({ serveStatic = true } = {}) {
       const u = await A.sessionUser(req);
       res.redirect(u ? '/' : '/login');
     })));
-    app.get('/', h(async (req, res) => ((await A.sessionUser(req)) ? page('index.html')(req, res) : res.redirect('/login'))));
+    app.get('/', h(async (req, res) => ((await A.sessionUser(req)) ? res.sendFile(APP_HTML) : res.redirect('/login'))));
     app.use(express.static(PUBLIC, { index: false, maxAge: 0 }));
   }
 

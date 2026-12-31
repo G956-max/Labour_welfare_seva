@@ -1,6 +1,6 @@
 // Count-Only Analytics for Admin (all staff) and Manager (own team).
 // Displays form & customer COUNTS ONLY — ZERO customer personal details, ZERO monetary amounts.
-import { $, $$, html, raw, esc, fmtDate, todayISO, localDateOf, initials, toCSV, MONTH_SHORT } from '../util.js';
+import { $, $$, html, raw, esc, fmtDate, todayISO, localDateOf, initials, toCSV, applyInlineMetrics, MONTH_SHORT } from '../util.js';
 import { store } from '../store.js';
 import { icon, toast, emptyState } from '../ui.js';
 import { go } from '../nav.js';
@@ -56,7 +56,7 @@ function renderCountChartSVG({ items, activeIndex = -1, idPrefix = 'ch-cnt', bar
     const tip = `${it.tipTitle} | Forms: ${it.forms}`;
     return `<g class="ch-slot ${active ? 'is-active' : ''}" data-idx="${i}" data-tip="${esc(tip)}">
       <rect x="${(padL + i * slotW).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent"/>
-      <rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" class="ch-bar" style="fill:${active ? 'var(--teal)' : barColor}"/>
+      <rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" class="ch-bar" data-fill="${active ? 'var(--teal)' : barColor}"/>
       ${showVal ? `<text x="${cx.toFixed(1)}" y="${(yTop - 5).toFixed(1)}" text-anchor="middle" class="ch-val">${it.forms}</text>` : ''}
       ${it.showTick ? `<text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" class="ch-ax">${esc(it.label)}</text>` : ''}
     </g>`;
@@ -233,7 +233,7 @@ async function loadAndDraw(el) {
               <td class="num">${r.monthForms}</td>
               <td class="num">${r.yearForms}</td>
               <td class="num"><b>${r.totalForms}</b></td>
-              <td><div class="an-share"><div><i style="width:${pct}%"></i></div><span>${pct}%</span></div></td>
+              <td><div class="an-share"><div><i data-w="${pct}"></i></div><span>${pct}%</span></div></td>
               <td class="end"><button type="button" class="btn sm ${isOn ? 'primary' : ''}" data-emp="${r.name}">${isOn ? 'Selected' : 'Chart →'}</button></td>
             </tr>`;
           })}
@@ -259,12 +259,13 @@ async function loadAndDraw(el) {
         const isOn = activeName && r.name.toLowerCase() === activeName.toLowerCase();
         return html`<button type="button" class="an-cmp-row ${isOn ? 'on' : ''}" data-emp="${r.name}">
           <span class="an-cmp-name">${r.name}</span>
-          <div class="an-cmp-bar"><i style="width:${Math.round((r[cmpKey] / cmpMax) * 100)}%"></i></div>
+          <div class="an-cmp-bar"><i data-w="${Math.round((r[cmpKey] / cmpMax) * 100)}"></i></div>
           <b>${r[cmpKey]} forms</b><small>${r.customers} customers</small>
         </button>`;
       }) : html`<p class="muted">—</p>`}
     </section>
   `);
+  applyInlineMetrics(el);
 
   $('#an-date', el).onchange = (e) => {
     if (!e.target.value) return;

@@ -3,7 +3,7 @@ import {
   store, S, getCustomer, saveCustomer, deleteCustomer, searchCustomers, findByMobile, addNote, persist, flush,
   academicYear, ayLabel, currentStd, stdLabel, cardState, suggestionsFor, memberRuleCheck, workerCheck, RELATIONS, addManualReminder, can,
 } from '../store.js';
-import { icon, pill, toast, openDrawer, closeDrawer, confirmBox, emptyState, field, select } from '../ui.js';
+import { icon, pill, toast, openDrawer, closeDrawer, confirmBox, emptyState, field, select, clearFieldError, markFieldMissing, clearDocMissing, markDocMissing, clearAllMissing, focusMissing } from '../ui.js';
 import { go, refresh } from '../nav.js';
 import { openAppForm, openAppDetail } from './applications.js';
 
@@ -93,10 +93,10 @@ const CUSTOMER_DOCS = [
 ];
 
 const docFileName = (d) => (d && (d.originalName || d.name)) || 'document.jpg';
-const docCountOf = (c) => CUSTOMER_DOCS.filter(([k]) => c && c.documents && c.documents[k] && c.documents[k].dataUrl).length;
+const docCountOf = (c) => CUSTOMER_DOCS.filter(([k]) => c && c.documents && c.documents[k] && (c.documents[k].dataUrl || c.documents[k].hasFile)).length;
 
 function docDetailsHtml(docObj) {
-  if (!docObj || !docObj.dataUrl) {
+  if (!docObj || (!docObj.dataUrl && !docObj.hasFile)) {
     return html`<span class="doc-status">Image மட்டும் (எவ்வளவு MB என்றாலும் தானாக 50 KB-க்குள் மாறும்)</span>`;
   }
   const orig = docObj.originalBytes ? fmtMB(docObj.originalBytes) : '';
@@ -113,7 +113,7 @@ function renderDocGrid(docsMap, { required = false, customerName = '', canDownlo
   const safeName = String(customerName || 'customer').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'customer';
   return html`<div class="doc-grid">
     ${CUSTOMER_DOCS.map(([k, en, ta]) => {
-      const cur = docsMap && docsMap[k] && docsMap[k].dataUrl ? docsMap[k] : null;
+      const cur = docsMap && docsMap[k] && (docsMap[k].dataUrl || docsMap[k].hasFile) ? docsMap[k] : null;
       return html`<div class="doc-card ${cur ? 'has-doc' : ''}" data-doc-card="${k}">
         <div class="doc-card-head">
           <b>${en}${required ? raw('<b class="req">*</b>') : ''}</b>
@@ -121,15 +121,15 @@ function renderDocGrid(docsMap, { required = false, customerName = '', canDownlo
         </div>
         <div class="doc-row">
           <button type="button" class="doc-thumb" data-doc-prev="${k}" title="${cur ? 'பெரிதாகப் பார்க்க' : `${en} upload செய்யவும்`}">
-            ${cur ? html`<img src="${cur.dataUrl}" alt="${en}">` : html`<span class="muted">Upload</span>`}
+            ${cur && cur.dataUrl ? html`<img src="${cur.dataUrl}" alt="${en}">` : cur ? html`<span class="muted">Loading…</span>` : html`<span class="muted">Upload</span>`}
           </button>
           <div class="doc-meta">
             <div class="doc-info" data-doc-info="${k}">${docDetailsHtml(cur)}</div>
             <div class="row gap doc-actions">
               <button type="button" class="btn sm ${cur ? '' : 'primary'}" data-doc-pick="${k}">${icon('plus')} ${cur ? 'Change' : 'Upload'}</button>
               <input type="file" class="sr-only" data-doc-input="${k}" accept="image/*,.jpg,.jpeg,.png,.webp,.bmp,.gif,.heic,.heif,.jfif" tabindex="-1">
-              ${canDownload && cur ? html`<button type="button" class="btn sm" data-doc-view="${k}">${icon('eye')} View</button>` : ''}
-              ${canDownload && cur ? html`<a class="btn sm" data-doc-dl="${k}" href="${cur.dataUrl}" download="${safeName}-${k}.jpg">${icon('download')} Save</a>` : ''}
+              ${canDownload && cur && cur.dataUrl ? html`<button type="button" class="btn sm" data-doc-view="${k}">${icon('eye')} View</button>` : ''}
+              ${canDownload && cur && cur.dataUrl ? html`<a class="btn sm" data-doc-dl="${k}" href="${cur.dataUrl}" download="${safeName}-${k}.jpg">${icon('download')} Save</a>` : ''}
               <button type="button" class="btn sm ghost danger" data-doc-rm="${k}" ${raw(cur ? '' : 'hidden')}>நீக்கு</button>
             </div>
           </div>
@@ -148,8 +148,9 @@ function bindDocGrid(root, docsState, { getCustomerName, compressing, onChange, 
     const pick = root.querySelector(`[data-doc-pick="${k}"]`);
     const rm = root.querySelector(`[data-doc-rm="${k}"]`);
     const actions = root.querySelector(`[data-doc-card="${k}"] .doc-actions`);
-    const cur = docsState[k] && docsState[k].dataUrl ? docsState[k] : null;
+    const cur = docsState[k] && (docsState[k].dataUrl || docsState[k].hasFile) ? docsState[k] : null;
     card.classList.toggle('has-doc', !!cur);
+    if (cur) clearDocMissing(card);
     prev.innerHTML = cur ? String(html`<img src="${cur.dataUrl}" alt="${en}">`) : '<span class="muted">Upload</span>';
     prev.title = cur ? 'பெரிதாகப் பார்க்க' : `${en} upload செய்யவும்`;
     info.innerHTML = String(docDetailsHtml(cur));
@@ -273,13 +274,13 @@ export function openCustomerForm(prefill = {}, onSaved) {
   const req = isNew;
   const docsState = {};
   for (const [k] of CUSTOMER_DOCS) {
-    if (c.documents && c.documents[k] && c.documents[k].dataUrl) {
+    if (c.documents && c.documents[k] && (c.documents[k].dataUrl || c.documents[k].hasFile)) {
       docsState[k] = { ...c.documents[k] };
     }
   }
   const compressing = new Set();
   const d = openDrawer(isNew ? 'புதிய Customer' : `Edit — ${c.name}`, html`
-    <form id="cust-form" class="form">
+    <form id="cust-form" class="form" novalidate>
       ${isNew ? html`<div class="note">புதிய Customer உருவாக்க கீழே உள்ள அனைத்து (<b class="req">*</b>) விவரங்களும் 4 ஆவணங்களும் கட்டாயம் சேர்க்க வேண்டும். எவ்வளவு MB photo upload செய்தாலும் தானாக <b>50 KB-க்குள்</b> மாற்றப்படும்.</div>` : ''}
       <div class="sec">அடிப்படை விவரம் · Basic</div>
       <div class="cols2">
@@ -312,7 +313,7 @@ export function openCustomerForm(prefill = {}, onSaved) {
         ${field('Bank name', 'bankName', c.bankName, { required: req })}
         ${field('Branch', 'bankBranch', c.bankBranch, { required: req })}
         ${field('Account No', 'accNo', c.accNo, { required: req, attrs: 'inputmode="numeric" minlength="9" maxlength="18" pattern="[0-9]{9,18}"', hint: '9–18 இலக்க எண்' })}
-        ${field('IFSC', 'ifsc', c.ifsc, { required: req, attrs: 'maxlength="11" pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}" style="text-transform:uppercase"', hint: 'உதா: UBIN0576077' })}
+        ${field('IFSC', 'ifsc', c.ifsc, { required: req, attrs: 'maxlength="11" pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}" class="uppercase"', hint: 'உதா: UBIN0576077' })}
       </div>
       <div class="sec">ஆவணங்கள் · Documents <small class="muted">(4 ஆவணங்கள் மட்டும் — தானாக ≤ 50 KB)</small></div>
       ${renderDocGrid(docsState, { required: req, customerName: c.name })}
@@ -321,6 +322,19 @@ export function openCustomerForm(prefill = {}, onSaved) {
       <div class="form-foot"><button type="button" class="btn ghost" data-cancel>ரத்து</button><button class="btn primary">சேமி <kbd>Ctrl+Enter</kbd></button></div>
     </form>`, { wide: true });
   const form = $('#cust-form', d);
+  if (!isNew && window.desk && window.desk.hydrateCustomerDocs && Object.values(docsState).some((x) => x && x.hasFile && !x.dataUrl)) {
+    window.desk.hydrateCustomerDocs(c).then(() => {
+      for (const [k, en] of CUSTOMER_DOCS) {
+        if (c.documents && c.documents[k] && c.documents[k].dataUrl && !(docsState[k] && docsState[k].dataUrl)) {
+          docsState[k] = { ...c.documents[k] };
+          const prev = form.querySelector(`[data-doc-prev="${k}"]`);
+          const info = form.querySelector(`[data-doc-info="${k}"]`);
+          if (prev) prev.innerHTML = String(html`<img src="${docsState[k].dataUrl}" alt="${en}">`);
+          if (info) info.innerHTML = String(docDetailsHtml(docsState[k]));
+        }
+      }
+    }).catch(() => {});
+  }
   const mob = form.elements.mobile;
   const errBox = $('#cust-form-err', d);
   const showErr = (msg, el) => {
@@ -332,6 +346,12 @@ export function openCustomerForm(prefill = {}, onSaved) {
     const inp = form.elements[numKey];
     if (inp) inp.addEventListener('input', () => { inp.value = inp.value.replace(/\D/g, ''); });
   }
+  const clearOnEdit = (e) => {
+    const t = e.target;
+    if (t && t.name) clearFieldError(t);
+  };
+  form.addEventListener('input', clearOnEdit);
+  form.addEventListener('change', clearOnEdit);
   const ifscInp = form.elements.ifsc;
   if (ifscInp) ifscInp.addEventListener('input', () => { ifscInp.value = ifscInp.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 11); });
   mob.oninput = () => {
@@ -352,6 +372,7 @@ export function openCustomerForm(prefill = {}, onSaved) {
   form.onsubmit = async (e) => {
     e.preventDefault();
     errBox.innerHTML = '';
+    clearAllMissing(form);
     if (compressing.size) {
       showErr('Photo 50 KB-ஆக மாற்றப்பட்டு வருகிறது — 1 விநாடி காத்திருக்கவும்.');
       return;
@@ -361,27 +382,58 @@ export function openCustomerForm(prefill = {}, onSaved) {
     for (const k of ['mobile', 'altMobile', 'aadhaar', 'pincode', 'accNo']) {
       if (v[k] !== undefined) v[k] = String(v[k] || '').replace(/\D/g, '');
     }
+    const missing = [];
+    const addErr = (el, label, msg) => {
+      markFieldMissing(el, msg);
+      missing.push({ el, label });
+    };
+    const formatChecks = [
+      ['mobile', 'Mobile', (val) => /^[0-9]{10}$/.test(val), '10 இலக்க எண் தேவை'],
+      ['altMobile', 'மாற்று Mobile', (val) => /^[0-9]{10}$/.test(val), '10 இலக்க எண் தேவை'],
+      ['gender', 'பாலினம் / Gender', (val) => ['M', 'F', 'T'].includes(val), 'பாலினம் தேர்வு செய்யவும்'],
+      ['aadhaar', 'Aadhaar', (val) => /^[0-9]{12}$/.test(val), '12 இலக்க எண் தேவை'],
+      ['pincode', 'Pincode', (val) => /^[0-9]{6}$/.test(val), '6 இலக்க எண் தேவை'],
+      ['accNo', 'Account No', (val) => /^[0-9]{9,18}$/.test(val), '9–18 இலக்க எண் தேவை'],
+      ['ifsc', 'IFSC', (val) => /^[A-Z]{4}0[A-Z0-9]{6}$/.test(val), 'வடிவம் தவறு (உதா: UBIN0576077)'],
+    ];
     if (isNew) {
+      const checked = new Set();
       for (const [k, label] of REQUIRED_CUSTOMER_FIELDS) {
         if (!String(v[k] || '').trim()) {
-          showErr(`${label} கட்டாயம் நிரப்ப வேண்டும்.`, form.elements[k]);
-          return;
+          addErr(form.elements[k], label, `${label} கட்டாயம் நிரப்பவும்`);
+          checked.add(k);
         }
       }
-      if (!/^[0-9]{10}$/.test(v.mobile)) { showErr('Mobile 10 இலக்க எண்ணாக இருக்க வேண்டும்.', form.elements.mobile); return; }
-      if (!/^[0-9]{10}$/.test(v.altMobile)) { showErr('மாற்று Mobile 10 இலக்க எண்ணாக இருக்க வேண்டும்.', form.elements.altMobile); return; }
-      if (!['M', 'F', 'T'].includes(v.gender)) { showErr('பாலினம் தேர்வு செய்யவும்.', form.elements.gender); return; }
-      if (!/^[0-9]{12}$/.test(v.aadhaar)) { showErr('Aadhaar 12 இலக்க எண்ணாக இருக்க வேண்டும்.', form.elements.aadhaar); return; }
-      if (!/^[0-9]{6}$/.test(v.pincode)) { showErr('Pincode 6 இலக்க எண்ணாக இருக்க வேண்டும்.', form.elements.pincode); return; }
-      if (!/^[0-9]{9,18}$/.test(v.accNo)) { showErr('Account No 9–18 இலக்க எண்ணாக இருக்க வேண்டும்.', form.elements.accNo); return; }
-      if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(v.ifsc)) { showErr('IFSC Code வடிவம் தவறு (உதா: UBIN0576077).', form.elements.ifsc); return; }
-      if (v.cardExpiry < v.cardRegDate) { showErr('Expiry தேதி பதிவு தேதிக்குப் பிறகு இருக்க வேண்டும்.', form.elements.cardExpiry); return; }
+      for (const [k, label, okFn, errMsg] of formatChecks) {
+        if (!checked.has(k) && !okFn(v[k])) {
+          addErr(form.elements[k], label, errMsg);
+        }
+      }
+      if (!checked.has('cardExpiry') && !checked.has('cardRegDate') && v.cardExpiry < v.cardRegDate) {
+        addErr(form.elements.cardExpiry, 'Valid till / Expiry', 'Expiry தேதி பதிவு தேதிக்குப் பிறகு இருக்க வேண்டும்');
+      }
       for (const [k, en, ta] of CUSTOMER_DOCS) {
-        if (!docsState[k] || !docsState[k].dataUrl) {
-          showErr(`${en} (${ta}) photo கட்டாயம் upload செய்ய வேண்டும்.`, form.querySelector(`[data-doc-pick="${k}"]`));
-          return;
+        if (!docsState[k] || !(docsState[k].dataUrl || docsState[k].hasFile)) {
+          const card = form.querySelector(`[data-doc-card="${k}"]`);
+          markDocMissing(card, `${en} (${ta}) photo கட்டாயம் upload செய்யவும்`);
+          missing.push({ el: card || form.querySelector(`[data-doc-pick="${k}"]`), label: en });
         }
       }
+    } else {
+      if (!String(v.name || '').trim()) addErr(form.elements.name, 'பெயர் / Name', 'பெயர் கட்டாயம் நிரப்பவும்');
+      for (const [k, label, okFn, errMsg] of formatChecks) {
+        if (String(v[k] || '').trim() && !okFn(v[k])) addErr(form.elements[k], label, errMsg);
+      }
+      if (v.cardExpiry && v.cardRegDate && v.cardExpiry < v.cardRegDate) {
+        addErr(form.elements.cardExpiry, 'Valid till / Expiry', 'Expiry தேதி பதிவு தேதிக்குப் பிறகு இருக்க வேண்டும்');
+      }
+    }
+    if (missing.length) {
+      const labels = missing.map((m) => m.label).join(', ');
+      errBox.innerHTML = String(html`<div class="missing-summary"><b>⚠ ${missing.length} இடங்கள் நிரப்பப்படவில்லை / தவறாக உள்ளன</b> — சிவப்பு நிறத்தில் highlight செய்யப்பட்டுள்ளதை நிரப்பவும்.<small>${labels}</small></div>`);
+      toast(`${missing.length} இடங்களை நிரப்பவும் (சிவப்பு highlight)`, 'err');
+      focusMissing(missing[0].el);
+      return;
     }
     const saveBtn = form.querySelector('.form-foot .primary');
     const prevSnapshot = !isNew ? JSON.parse(JSON.stringify(getCustomer(c.id))) : null;
@@ -469,7 +521,7 @@ export function renderDetail(el, id) {
   const sugg = suggestionsFor(c);
   const age = ageFrom(c.dob);
 
-  const docCount = CUSTOMER_DOCS.filter(([k]) => c.documents && c.documents[k] && c.documents[k].dataUrl).length;
+  const docCount = docCountOf(c);
   el.innerHTML = String(html`
     <div class="crumbs"><a href="#" id="to-list">Customers</a> / ${c.name}</div>
     <div class="profile-head">
@@ -517,13 +569,21 @@ export function renderDetail(el, id) {
   $('#d-wa').onclick = () => window.desk.open(`https://wa.me/91${c.mobile}`);
   $('#d-rem').onclick = () => openReminderForm(c.id);
   if ($('#d-del')) $('#d-del').onclick = async () => {
-    if (!(await confirmBox(`${c.name} மற்றும் அவரது ${apps.length} விண்ணப்பங்களையும் நிரந்தரமாக நீக்கவா?`, { ok: 'நீக்கு', danger: true }))) return;
-    deleteCustomer(c.id); toast('நீக்கப்பட்டது'); go('customers');
+    if (!(await confirmBox(`${c.name} மற்றும் அவரது ${apps.length} விண்ணப்பங்களையும் நீக்கவா? (Cash Book financial history பாதுகாக்கப்படும்)`, { ok: 'நீக்கு', danger: true }))) return;
+    deleteCustomer(c.id); toast('நீக்கப்பட்டது (Financial history preserved)'); go('customers');
   };
   $$('[data-sugg]').forEach((b) => { b.onclick = () => { const s = sugg[+b.dataset.sugg]; openAppForm({ customerId: c.id, memberId: s.memberId || '', service: s.service }); }; });
   $$('#d-tabs button').forEach((b) => { b.onclick = () => { detailTab = b.dataset.t; $$('#d-tabs button').forEach((x) => x.classList.toggle('on', x === b)); drawTab(c, apps); }; });
   drawTab(c, apps);
   drawQuickCopy(c);
+  if (window.desk && window.desk.hydrateCustomerDocs) {
+    const needs = Object.values(c.documents || {}).some((v) => v && v.hasFile && !v.dataUrl);
+    if (needs) {
+      window.desk.hydrateCustomerDocs(c).then(() => {
+        if (detailTab === 'docs') drawTab(c, apps);
+      }).catch(() => {});
+    }
+  }
 }
 
 function quickFields(c) {
@@ -687,6 +747,13 @@ export function renderDocumentsPage(el) {
     const wrap = $('#dp-body', el);
     if (!c) { wrap.innerHTML = String(emptyState('Customer தேர்வு செய்யவும்')); return; }
     c.documents = c.documents || {};
+    if (window.desk && window.desk.hydrateCustomerDocs && Object.values(c.documents).some((v) => v && v.hasFile && !v.dataUrl)) {
+      wrap.innerHTML = String(html`<div class="card"><p class="muted">ஆவணங்கள் ஏற்றுகிறது…</p></div>`);
+      window.desk.hydrateCustomerDocs(c).then(() => paintCustomer()).catch((e) => {
+        wrap.innerHTML = String(emptyState('ஆவணங்களை ஏற்ற முடியவில்லை', e.message));
+      });
+      return;
+    }
     const cnt = docCountOf(c);
     wrap.innerHTML = String(html`
       <div class="card">

@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS records (
   PRIMARY KEY (coll, id)
 );
 CREATE INDEX IF NOT EXISTS records_version ON records(version);
+CREATE INDEX IF NOT EXISTS records_coll_deleted ON records(coll, deleted);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS fails (key TEXT PRIMARY KEY, count INTEGER NOT NULL, first_at ${pg ? 'BIGINT' : 'INTEGER'} NOT NULL);
 `;

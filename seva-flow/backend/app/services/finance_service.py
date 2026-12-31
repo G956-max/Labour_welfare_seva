@@ -7,7 +7,7 @@ import json
 import threading
 import time
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -40,10 +40,15 @@ _notif = NotificationService()
 
 ZERO = Decimal("0.00")
 _SQLITE_PAY_LOCK = threading.Lock()
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def _utcnow() -> datetime:
     return datetime.now(tz=UTC)
+
+
+def _ist_today(dt: datetime | None = None) -> date:
+    return (dt or _utcnow()).astimezone(_IST).date()
 
 
 def _money(val: Decimal | int | str | None) -> Decimal:
@@ -322,7 +327,7 @@ def record_application_payment(
     if app_row is None:
         raise NotFoundError("Application not found.")
 
-    pay_date = payment_date or _utcnow().date()
+    pay_date = payment_date or _ist_today()
     is_sqlite = db.get_bind().dialect.name == "sqlite"
     lock_ctx = _SQLITE_PAY_LOCK if is_sqlite else None
     if lock_ctx is not None:
@@ -605,7 +610,7 @@ def create_and_complete_manual_refund(
         _apply_cash_movement_if_open(
             db,
             tenant_id=tenant_id,
-            target_date=now.date(),
+            target_date=_ist_today(now),
             movement_type="REFUND",
             amount=amt,
             reference_type="refund_transaction",
@@ -717,6 +722,19 @@ def decide_expense(
     elif exp.status == "APPROVED" and decision == "REVERSED":
         exp.status = "REVERSED"
         exp.rejection_reason = reason.strip()[:400] or "Reversed"
+        if exp.payment_method == "CASH":
+            # Reverse original cash outflow by recording a compensating COLLECTION movement.
+            _apply_cash_movement_if_open(
+                db,
+                tenant_id=tenant_id,
+                target_date=exp.expense_date,
+                movement_type="COLLECTION",
+                amount=exp.amount,
+                reference_type="centre_expense_reversal",
+                reference_id=exp.id,
+                actor_user_id=actor.id,
+                note=f"Reversal: {exp.description[:100]}",
+            )
     else:
         raise AppError("Invalid expense status transition.", status_code=409, code="INVALID_STATUS")
 
@@ -889,7 +907,7 @@ def compute_financial_summary(
     date_to: date | None = None,
     method_filter: str | None = None,
 ) -> dict[str, Any]:
-    today = _utcnow().date()
+    today = _ist_today()
     week_start = today - timedelta(days=today.weekday())
     month_start = today.replace(day=1)
 
@@ -924,6 +942,26 @@ def compute_financial_summary(
     ref_stmt = select(func.coalesce(func.sum(RefundTransaction.amount), 0)).where(
         RefundTransaction.tenant_id == tenant_id, RefundTransaction.status == "COMPLETED"
     )
+    if method_filter:
+        ref_stmt = ref_stmt.join(
+            PaymentTransaction,
+            (PaymentTransaction.tenant_id == RefundTransaction.tenant_id)
+            & (PaymentTransaction.id == RefundTransaction.payment_id),
+        ).where(PaymentTransaction.method == method_filter.upper())
+    if date_from:
+        start_utc = datetime(
+            date_from.year, date_from.month, date_from.day, tzinfo=_IST
+        ).astimezone(UTC)
+        ref_stmt = ref_stmt.where(
+            func.coalesce(RefundTransaction.completed_at, RefundTransaction.created_at) >= start_utc
+        )
+    if date_to:
+        end_utc = datetime(
+            date_to.year, date_to.month, date_to.day, 23, 59, 59, 999999, tzinfo=_IST
+        ).astimezone(UTC)
+        ref_stmt = ref_stmt.where(
+            func.coalesce(RefundTransaction.completed_at, RefundTransaction.created_at) <= end_utc
+        )
     total_refunds = _money(db.execute(ref_stmt).scalar_one())
 
     exp_stmt = select(func.coalesce(func.sum(CentreExpense.amount), 0)).where(

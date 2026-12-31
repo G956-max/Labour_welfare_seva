@@ -51,6 +51,26 @@ services:
     networks:
       - sevaflow_internal
 
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sevaflow-worker
+    profiles: ["worker"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?POSTGRES_USER must be set in .env}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB must be set in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "scripts/run_worker.py", "--loop", "--interval", "10"]
+    volumes:
+      - ./app:/app/app:ro
+    networks:
+      - sevaflow_internal
+
 volumes:
   sevaflow_pgdata:
 

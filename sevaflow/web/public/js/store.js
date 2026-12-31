@@ -145,7 +145,16 @@ export function saveCustomer(c) {
   return getCustomer(c.id);
 }
 export function deleteCustomer(id) {
-  D().customers = D().customers.filter((c) => c.id !== id);
+  const c = getCustomer(id);
+  const removedAppIds = new Set(D().applications.filter((a) => a.customerId === id).map((a) => a.id));
+  // Preserve financial ledger history even when a customer is deleted!
+  D().ledger.forEach((l) => {
+    if (l.appId && removedAppIds.has(l.appId)) {
+      l.note = `${l.note || ''} [Customer deleted: ${c?.name || id}]`.trim();
+      delete l.appId;
+    }
+  });
+  D().customers = D().customers.filter((x) => x.id !== id);
   D().applications = D().applications.filter((a) => a.customerId !== id);
   persist();
 }
@@ -300,9 +309,89 @@ export function setStatus(id, status, extra = {}) {
   return saveApp({ ...getApp(id), ...extra, status });
 }
 export function deleteApp(id) {
-  D().applications = D().applications.filter((a) => a.id !== id);
-  D().ledger = D().ledger.filter((l) => l.appId !== id);
+  const a = getApp(id);
+  // Preserve financial ledger history when an application is deleted!
+  D().ledger.forEach((l) => {
+    if (l.appId === id) {
+      l.note = `${l.note || ''} [App deleted: ${a?.receiptNo || id}]`.trim();
+      delete l.appId;
+    }
+  });
+  D().applications = D().applications.filter((x) => x.id !== id);
   persist();
+}
+export function appPaymentSummary(a) {
+  const fee = Math.max(0, Math.round(Number(a?.fee) || 0));
+  const payments = Array.isArray(a?.payments) ? a.payments : [];
+  let paid = 0;
+  let refunded = 0;
+  if (payments.length) {
+    for (const p of payments) {
+      if (!p) continue;
+      const amt = Math.max(0, Math.round(Number(p.amount) || 0));
+      if (p.type === 'refund') refunded += amt;
+      else paid += amt;
+    }
+  } else {
+    paid = a?.paid !== '' && a?.paid != null ? Math.max(0, Math.round(Number(a.paid) || 0)) : fee;
+  }
+  const netPaid = Math.max(0, paid - refunded);
+  const balance = Math.max(0, fee - netPaid);
+  return { fee, paid, refunded, netPaid, balance, fullyPaid: fee > 0 && balance === 0 };
+}
+export function recordAppPayment(appId, amount, { method = 'UPI', note = '' } = {}) {
+  const a = getApp(appId);
+  if (!a) throw new Error('Application not found');
+  const amt = Math.round(Number(amount) || 0);
+  if (amt <= 0) throw new Error('Amount must be greater than ₹0');
+  const sum = appPaymentSummary(a);
+  if (sum.fee > 0 && amt > sum.balance) {
+    throw new Error(`Overpayment rejected. Remaining balance is ₹${sum.balance}.`);
+  }
+  const now = new Date().toISOString();
+  const who = D().ui.staff;
+  if (!Array.isArray(a.payments)) {
+    a.payments = sum.paid > 0
+      ? [{ id: uid(), type: 'payment', amount: sum.paid, method: 'CASH', date: localDateOf(a.createdAt) || todayISO(), at: a.createdAt || now, by: who, note: 'Initial payment' }]
+      : [];
+  }
+  a.payments.push({ id: uid(), type: 'payment', amount: amt, method, date: todayISO(), at: now, by: who, note: note || `${method} payment` });
+  const next = appPaymentSummary(a);
+  a.paid = next.netPaid;
+  a.updatedAt = now;
+  a.history = a.history || [];
+  a.history.push({ at: now, by: who, text: `Payment recorded: ₹${amt} (${method}) · Balance: ₹${next.balance}` });
+  const led = { id: uid(), type: 'income', amount: amt, date: todayISO(), note: `${a.receiptNo} · ${a.service} (${method})`, appId: a.id };
+  if (window.desk && window.desk.user) { led.createdById = window.desk.user.id; led.createdByName = window.desk.user.name; }
+  D().ledger.unshift(led);
+  persist();
+  return next;
+}
+export function recordAppRefund(appId, amount, { reason = '' } = {}) {
+  const a = getApp(appId);
+  if (!a) throw new Error('Application not found');
+  const amt = Math.round(Number(amount) || 0);
+  if (amt <= 0) throw new Error('Refund amount must be greater than ₹0');
+  const sum = appPaymentSummary(a);
+  if (amt > sum.netPaid) throw new Error(`Refund exceeds net paid amount (₹${sum.netPaid}).`);
+  const now = new Date().toISOString();
+  const who = D().ui.staff;
+  if (!Array.isArray(a.payments)) {
+    a.payments = sum.paid > 0
+      ? [{ id: uid(), type: 'payment', amount: sum.paid, method: 'CASH', date: localDateOf(a.createdAt) || todayISO(), at: a.createdAt || now, by: who, note: 'Initial payment' }]
+      : [];
+  }
+  a.payments.push({ id: uid(), type: 'refund', amount: amt, method: 'REFUND', date: todayISO(), at: now, by: who, note: reason || 'Refund' });
+  const next = appPaymentSummary(a);
+  a.paid = next.netPaid;
+  a.updatedAt = now;
+  a.history = a.history || [];
+  a.history.push({ at: now, by: who, text: `Refund recorded: ₹${amt}${reason ? ' (' + reason + ')' : ''} · Balance: ₹${next.balance}` });
+  const led = { id: uid(), type: 'expense', amount: amt, date: todayISO(), note: `REFUND · ${a.receiptNo} · ${reason || a.service}`, appId: a.id };
+  if (window.desk && window.desk.user) { led.createdById = window.desk.user.id; led.createdByName = window.desk.user.name; }
+  D().ledger.unshift(led);
+  persist();
+  return next;
 }
 export function statusCounts(apps = D().applications) {
   const o = Object.fromEntries(STATUSES.map((s) => [s, 0]));

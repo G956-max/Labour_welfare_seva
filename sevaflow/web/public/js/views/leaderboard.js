@@ -1,5 +1,5 @@
 // Weekly Leaderboard: STRICTLY count-based ranking (ZERO amounts shown anywhere).
-import { $, $$, html, fmtDate, todayISO, parseDate, toISO, initials } from '../util.js';
+import { $, $$, html, fmtDate, todayISO, parseDate, toISO, initials, applyInlineMetrics } from '../util.js';
 import { can } from '../store.js';
 import { icon, emptyState } from '../ui.js';
 import { go } from '../nav.js';
@@ -91,7 +91,7 @@ export async function render(el) {
             </div></div></td>
             <td class="muted">${r.managerName || '—'}</td>
             <td class="num"><b>${r.forms}</b></td>
-            <td><div class="an-share"><div><i class="${r.rank === 1 && r.forms > 0 ? 'lb-bar-gold' : ''}" style="width:${r.forms > 0 ? Math.round((r.forms / maxEmpForms) * 100) : 0}%"></i></div><span>${totalForms > 0 ? Math.round((r.forms / totalForms) * 100) : 0}%</span></div></td>
+            <td><div class="an-share"><div><i class="${r.rank === 1 && r.forms > 0 ? 'lb-bar-gold' : ''}" data-w="${r.forms > 0 ? Math.round((r.forms / maxEmpForms) * 100) : 0}"></i></div><span>${totalForms > 0 ? Math.round((r.forms / totalForms) * 100) : 0}%</span></div></td>
           </tr>`)}
         </tbody>
       </table></div>` : emptyState('பணியாளர் பதிவு இல்லை', 'Users பக்கத்தில் Employee-களை சேர்க்கவும்')}
@@ -121,7 +121,7 @@ export async function render(el) {
                 <small class="muted">total forms</small>
               </div>
             </div>
-            <div class="lb-team-bar"><i style="width:${t.teamForms > 0 ? Math.round((t.teamForms / maxTeamForms) * 100) : 0}%"></i></div>
+            <div class="lb-team-bar"><i data-w="${t.teamForms > 0 ? Math.round((t.teamForms / maxTeamForms) * 100) : 0}"></i></div>
             ${t.members.length ? html`<div class="lb-members">
               ${t.members.map((m, idx) => html`
                 <div class="lb-mem">
@@ -133,6 +133,7 @@ export async function render(el) {
       </div>` : emptyState('Manager Team இல்லை', 'Admin → Users பக்கத்தில் Manager & Employee-களை சேர்க்கவும்')}
     </section>
   `);
+  applyInlineMetrics(el);
 
   $('#lb-prev', el).onclick = () => { weekRef = shiftWeek(weekStart, -7); render(el); };
   $('#lb-next', el).onclick = () => { weekRef = shiftWeek(weekStart, 7); render(el); };

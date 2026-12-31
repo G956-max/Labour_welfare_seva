@@ -57,12 +57,15 @@ def _ok(payload: dict[str, Any], status_code: int = 200) -> JSONResponse:
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    return (
-        request.headers.get("x-vercel-forwarded-for")
-        or forwarded
-        or (request.client.host if request.client else "unknown")
-    )
+    settings: Settings | None = getattr(request.app.state, "settings", None)
+    if settings and settings.trust_proxy_headers:
+        vercel_ip = request.headers.get("x-vercel-forwarded-for", "").split(",")[0].strip()
+        if vercel_ip:
+            return vercel_ip
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return request.client.host if request.client else "unknown"
 
 
 async def _parse_json_dict(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:

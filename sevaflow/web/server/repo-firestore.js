@@ -176,6 +176,7 @@ async function create() {
 
     // ---------- counters ----------
     async getCounter(key) { return num(await meta.doc(key).get()); },
+    async getVersion() { return num(await meta.doc('version').get()); },
     incrCounter: (key) => db.runTransaction(async (t) => {
       const v = num(await t.get(meta.doc(key))) + 1;
       t.set(meta.doc(key), { value: v });

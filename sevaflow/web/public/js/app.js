@@ -170,7 +170,7 @@ function shortcuts() {
 }
 
 (async function boot() {
-  try { await loadStore(); } catch (e) { document.body.innerHTML = `<p style="padding:40px">Server-ஐ அணுக முடியவில்லை: ${esc(e.message)}</p>`; return; }
+  try { await loadStore(); } catch (e) { document.body.innerHTML = `<p class="boot-err">Server-ஐ அணுக முடியவில்லை: ${esc(e.message)}</p>`; return; }
   desk.onError((e) => { toast(e.message || 'சேமிக்க முடியவில்லை', 'err'); });
   desk.onRemote((records) => {
     applyRemote(records);

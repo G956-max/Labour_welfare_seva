@@ -1123,7 +1123,7 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
     names_by_id = {u.id: u.name for u in users}
 
     by_id: dict[str, dict[str, Any]] = {}
-    by_name: dict[str, dict[str, Any]] = {}
+    unassigned_by_name: dict[str, dict[str, Any]] = {}
     for u in users:
         rec = {
             "id": u.id,
@@ -1136,7 +1136,6 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
             "forms": 0,
         }
         by_id[u.id] = rec
-        by_name[(u.name or "").strip().lower()] = rec
 
     app_rows = db.execute(
         select(SyncRecord).where(SyncRecord.coll == "applications", SyncRecord.deleted == 0)
@@ -1159,8 +1158,8 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
                 or "Unassigned"
             )
             key = staff.lower()
-            if key not in by_name:
-                by_name[key] = {
+            if key not in unassigned_by_name:
+                unassigned_by_name[key] = {
                     "id": None,
                     "name": staff,
                     "role": "employee",
@@ -1170,10 +1169,10 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
                     "managerName": None,
                     "forms": 0,
                 }
-            entry = by_name[key]
+            entry = unassigned_by_name[key]
         entry["forms"] += 1
 
-    all_stats = list(by_name.values())
+    all_stats = [*by_id.values(), *unassigned_by_name.values()]
     employees = sorted(
         [s for s in all_stats if s["role"] == "employee"],
         key=lambda x: (-x["forms"], x["name"].lower()),

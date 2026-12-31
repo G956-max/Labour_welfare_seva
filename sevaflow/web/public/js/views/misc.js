@@ -1,4 +1,4 @@
-import { $, $$, html, raw, esc, fmtDate, money, formData, todayISO, rangeFor, uid, debounce, copyText, toCSV } from '../util.js';
+import { $, $$, html, raw, esc, fmtDate, money, formData, todayISO, rangeFor, uid, debounce, copyText, toCSV, applyInlineMetrics } from '../util.js';
 import {
   store, S, persist, flush, replaceData, can, searchCustomers, getCustomer, findByMobile, suggestionsFor, statusCounts, STATUSES,
   academicYear, ayLabel, stdLabel,
@@ -240,19 +240,20 @@ export function renderReports(el) {
     </div>
     <div class="two-col">
       <div class="card"><h3>தினசரி விண்ணப்பங்கள்</h3>
-        <div class="bars">${perDay.map((n, i) => html`<div class="bar" title="${i + 1}: ${n} forms"><i style="height:${Math.round((n / max) * 100)}%"></i><span>${(i + 1) % 5 === 1 ? i + 1 : ''}</span></div>`)}</div></div>
+        <div class="bars">${perDay.map((n, i) => html`<div class="bar" title="${i + 1}: ${n} forms"><i data-h="${Math.round((n / max) * 100)}"></i><span>${(i + 1) % 5 === 1 ? i + 1 : ''}</span></div>`)}</div></div>
       <div class="card"><h3>தினசரி வருமானம் (₹)</h3>
-        <div class="bars">${perDayInc.map((amt, i) => html`<div class="bar" title="${i + 1}: ${money(amt)}"><i style="background:var(--teal);height:${Math.round((amt / maxInc) * 100)}%"></i><span>${(i + 1) % 5 === 1 ? i + 1 : ''}</span></div>`)}</div></div>
+        <div class="bars">${perDayInc.map((amt, i) => html`<div class="bar" title="${i + 1}: ${money(amt)}"><i class="bar-teal" data-h="${Math.round((amt / maxInc) * 100)}"></i><span>${(i + 1) % 5 === 1 ? i + 1 : ''}</span></div>`)}</div></div>
     </div>
     <div class="two-col">
       <div class="card"><h3>Service வாரியாக</h3>${Object.keys(bySvc).length ? html`<table class="grid"><thead><tr><th>Service</th><th class="num">எண்ணிக்கை</th><th class="num">தொகை</th></tr></thead><tbody>
         ${Object.entries(bySvc).sort((a, b) => b[1].n - a[1].n).map(([s, v]) => html`<tr><td>${s}</td><td class="num">${v.n}</td><td class="num">${money(v.amt)}</td></tr>`)}</tbody></table>` : html`<p class="muted">—</p>`}</div>
       <div class="card"><h3>நிலை வாரியாக</h3>
-        ${STATUSES.map((s) => html`<div class="hbar"><span>${pill(s)}</span><div><i class="st-bg-${s.toLowerCase()}" style="width:${apps.length ? ((counts[s] || 0) / apps.length) * 100 : 0}%"></i></div><b>${counts[s] || 0}</b></div>`)}
+        ${STATUSES.map((s) => html`<div class="hbar"><span>${pill(s)}</span><div><i class="st-bg-${s.toLowerCase()}" data-w="${apps.length ? ((counts[s] || 0) / apps.length) * 100 : 0}"></i></div><b>${counts[s] || 0}</b></div>`)}
         <h3 class="mt">Staff வாரியாக</h3>
         ${Object.entries(byStaff).sort((a, b) => b[1].amt - a[1].amt).map(([s, v]) => html`<div class="kv"><span>${can('analytics') ? html`<a href="#" data-emp="${s}">${s}</a>` : s}</span><b>${v.n} forms · <span class="good-t">${money(v.amt)}</span></b></div>`)}
       </div>
     </div>`);
+  applyInlineMetrics(el);
   $('#rep-m').onchange = (e) => { if (e.target.value) { repMonth = e.target.value; refresh(); } };
   if ($('#rep-to-an', el)) $('#rep-to-an', el).onclick = () => go('analytics');
   $$('[data-emp]', el).forEach((a) => { a.onclick = (e) => { e.preventDefault(); go('analytics', { employee: a.dataset.emp, date: `${repMonth}-01` }); }; });
@@ -305,7 +306,7 @@ export async function renderSettings(el) {
         <form class="row gap mt" id="st-cat-add"><input name="n" placeholder="Category" class="grow"><button class="btn sm">சேர்</button></form>
         <h3 class="mt">Backup · பாதுகாப்பு</h3>
         <p class="hint">Server PostgreSQL database-ல் பதிவுகள் சேமிக்கப்படுகின்றன. இந்த Backup button உங்கள் சொந்த records + Settings-ஐ மட்டுமே JSON-ஆக export/restore செய்யும் (பிற பணியாளர் பதிவுகள் பாதிக்கப்படாது).</p>
-        <div class="row gap wrap"><button class="btn primary" id="bk-exp">${icon('download')} Backup download</button><button class="btn" id="bk-imp">Restore</button></div>
+        <div class="row gap wrap"><button class="btn primary" id="bk-exp">${icon('download')} Encrypted Backup</button><button class="btn" id="bk-exp-plain">Plain JSON</button><button class="btn" id="bk-imp">Restore</button></div>
       </section>
 
       <section class="card span2"><div class="row between"><h3>Services</h3><button class="btn sm" id="svc-add">${icon('plus')} Service</button></div>
@@ -375,12 +376,17 @@ export async function renderSettings(el) {
   $('#svc-add').onclick = () => { s.services.push({ id: uid(), name: 'புதிய service', category: s.categories[0] || 'Others', fee: 0, renewalMonths: 0 }); persist(); refresh(); };
   $('#rule-add').onclick = () => { s.claimRules.push({ id: uid(), service: '', minStd: 1, maxStd: 12, gender: 'any' }); persist(); refresh(); };
 
-  $('#bk-exp').onclick = async () => { await flush(); const p = await window.desk.exportBackup(store.data); if (p) toast('Backup சேமிக்கப்பட்டது'); };
+  $('#bk-exp').onclick = async () => { await flush(); const p = await window.desk.exportBackup(store.data, { encrypt: true }); if (p) toast('Encrypted backup சேமிக்கப்பட்டது'); };
+  if ($('#bk-exp-plain')) $('#bk-exp-plain').onclick = async () => { await flush(); const p = await window.desk.exportBackup(store.data, { encrypt: false }); if (p) toast('Backup சேமிக்கப்பட்டது'); };
   $('#bk-imp').onclick = async () => {
     let obj;
     try { obj = await window.desk.importBackup(); } catch (err) { toast('File படிக்க முடியவில்லை', 'err'); return; }
     if (!obj) return;
-    if (!(await confirmBox(`இந்த backup-ல் ${obj.customers?.length ?? 0} customers, ${obj.applications?.length ?? 0} applications உள்ளன. தற்போதைய data முழுவதும் மாற்றப்படும். தொடரவா?`, { ok: 'Restore', danger: true }))) return;
+    const isEnc = obj.format === 'lws-encrypted-backup-v1';
+    const msg = isEnc
+      ? 'இந்த encrypted backup decrypt செய்யப்பட்டு restore ஆகும். பிற பணியாளர் பதிவுகள் மற்றும் புதிய payment ledger பதிவுகள் பாதுகாக்கப்படும். தொடரவா?'
+      : `இந்த backup-ல் ${obj.customers?.length ?? 0} customers, ${obj.applications?.length ?? 0} applications உள்ளன. பிற பணியாளர் பதிவுகள் மற்றும் புதிய payment ledger பதிவுகள் பாதுகாக்கப்படும். தொடரவா?`;
+    if (!(await confirmBox(msg, { ok: 'Restore', danger: true }))) return;
     try { await flush(); await window.desk.restoreBackup(obj); toast('Restore முடிந்தது — மீண்டும் ஏற்றுகிறது…'); setTimeout(() => location.reload(), 900); } catch (err) { toast(err.message, 'err'); }
   };
 }

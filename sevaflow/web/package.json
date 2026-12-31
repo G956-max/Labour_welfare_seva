@@ -5,7 +5,9 @@
   "description": "Maiyam Desk web edition — E-Sevai center manager with Admin / Manager / Employee logins",
   "main": "server/index.js",
   "scripts": {
-    "start": "node server/index.js"
+    "start": "node server/index.js",
+    "backup": "node server/scripts/platform-backup.js",
+    "restore": "node server/scripts/platform-restore.js"
   },
   "engines": {
     "node": ">=20"

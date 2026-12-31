@@ -9,7 +9,7 @@ from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any, BinaryIO
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -150,8 +150,12 @@ def finalize_reserved_quota(db: Session, *, tenant_id: str, byte_count: int) -> 
         update(CentreStorageQuota)
         .where(CentreStorageQuota.tenant_id == tenant_id)
         .values(
-            reserved_storage_bytes=func.max(
-                0, CentreStorageQuota.reserved_storage_bytes - byte_count
+            reserved_storage_bytes=case(
+                (
+                    CentreStorageQuota.reserved_storage_bytes >= byte_count,
+                    CentreStorageQuota.reserved_storage_bytes - byte_count,
+                ),
+                else_=0,
             ),
             used_storage_bytes=CentreStorageQuota.used_storage_bytes + byte_count,
             document_count=CentreStorageQuota.document_count + 1,
@@ -166,8 +170,17 @@ def release_used_quota(db: Session, *, tenant_id: str, byte_count: int) -> None:
         update(CentreStorageQuota)
         .where(CentreStorageQuota.tenant_id == tenant_id)
         .values(
-            used_storage_bytes=func.max(0, CentreStorageQuota.used_storage_bytes - byte_count),
-            document_count=func.max(0, CentreStorageQuota.document_count - 1),
+            used_storage_bytes=case(
+                (
+                    CentreStorageQuota.used_storage_bytes >= byte_count,
+                    CentreStorageQuota.used_storage_bytes - byte_count,
+                ),
+                else_=0,
+            ),
+            document_count=case(
+                (CentreStorageQuota.document_count >= 1, CentreStorageQuota.document_count - 1),
+                else_=0,
+            ),
             updated_at=_utcnow(),
         )
     )

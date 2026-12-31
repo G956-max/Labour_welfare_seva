@@ -74,6 +74,9 @@ async function pushChanges(obj) {
 async function poll() {
   if (isDirty() || !remoteHandler || document.hidden) return; // hidden tabs do not poll (saves server calls)
   try {
+    // Lightweight 1-row version check before pulling changes — avoids unnecessary full DB reads!
+    const vInfo = await api('/api/version');
+    if (isDirty() || Number(vInfo.version) <= version) return;
     const r = await api(`/api/changes?since=${version}`);
     if (isDirty()) return; // a local edit started meanwhile; next round will catch up
     version = r.version;
@@ -100,7 +103,7 @@ const desk = {
   async load() {
     const me = await api('/api/me');
     desk.user = me.user;
-    const [data, staff] = await Promise.all([api('/api/data'), api('/api/staff')]);
+    const [data, staff] = await Promise.all([api('/api/data?includeDocs=0'), api('/api/staff')]);
     desk.staffNames = staff.names;
     version = data.version;
     const obj = { schema: 1 };
@@ -142,13 +145,26 @@ const desk = {
     return api(`/api/counts${qs.toString() ? `?${qs.toString()}` : ''}`);
   },
   lookupAadhaar: (aadhaar) => api(`/api/lookup-aadhaar?aadhaar=${encodeURIComponent(aadhaar)}`),
+  getCustomerDocs: (id) => api(`/api/customers/${encodeURIComponent(id)}/documents`),
+  async hydrateCustomerDocs(c) {
+    if (!c || !c.id) return c;
+    const docs = c.documents && typeof c.documents === 'object' ? c.documents : {};
+    const needsLoad = Object.values(docs).some((v) => v && v.hasFile && !v.dataUrl);
+    if (!needsLoad) return c;
+    const res = await desk.getCustomerDocs(c.id);
+    if (res && res.documents) {
+      c.documents = res.documents;
+      if (snap.colls.customers) snap.colls.customers.set(c.id, JSON.stringify(c));
+    }
+    return c;
+  },
   createUser: (u) => api('/api/users', { method: 'POST', body: u }),
   updateUser: (id, p) => api(`/api/users/${encodeURIComponent(id)}`, { method: 'PATCH', body: p }),
   async refreshStaff() { desk.staffNames = (await api('/api/staff')).names; },
 
-  async exportBackup() {
+  async exportBackup(_data, { encrypt = true } = {}) {
     const a = document.createElement('a');
-    a.href = '/api/backup'; a.download = '';
+    a.href = encrypt ? '/api/backup?encrypt=1' : '/api/backup'; a.download = '';
     document.body.appendChild(a); a.click(); a.remove();
     return 'download';
   },

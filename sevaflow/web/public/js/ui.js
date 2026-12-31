@@ -96,4 +96,66 @@ export function select(label, name, options, value = '', { required = false, att
     ${options.map((o) => { const [v, t] = Array.isArray(o) ? o : [o, o]; return html`<option value="${v}" ${raw(String(v) === String(value ?? '') ? 'selected' : '')}>${t}</option>`; })}
   </select></label>`;
 }
+
+// ---------- missing / invalid field highlighting ----------
+export function clearFieldError(el) {
+  if (!el) return;
+  const wrap = el.closest ? el.closest('.fld') : null;
+  if (wrap) {
+    wrap.classList.remove('is-missing');
+    wrap.querySelectorAll('.fld-err-msg').forEach((n) => n.remove());
+  }
+  if (el.removeAttribute) el.removeAttribute('aria-invalid');
+}
+
+export function markFieldMissing(el, msg = 'கட்டாயம் நிரப்பவும்') {
+  if (!el) return;
+  const wrap = el.closest ? el.closest('.fld') : null;
+  if (wrap) {
+    wrap.classList.add('is-missing');
+    let note = wrap.querySelector('.fld-err-msg');
+    if (!note) {
+      note = document.createElement('small');
+      note.className = 'fld-err-msg';
+      wrap.appendChild(note);
+    }
+    note.textContent = `⚠ ${msg}`;
+  }
+  if (el.setAttribute) el.setAttribute('aria-invalid', 'true');
+}
+
+export function clearDocMissing(cardEl) {
+  if (!cardEl) return;
+  cardEl.classList.remove('is-missing');
+  cardEl.querySelectorAll('.fld-err-msg').forEach((n) => n.remove());
+}
+
+export function markDocMissing(cardEl, msg = 'Photo கட்டாயம் upload செய்யவும்') {
+  if (!cardEl) return;
+  cardEl.classList.add('is-missing');
+  let note = cardEl.querySelector('.fld-err-msg');
+  if (!note) {
+    note = document.createElement('small');
+    note.className = 'fld-err-msg';
+    cardEl.appendChild(note);
+  }
+  note.textContent = `⚠ ${msg}`;
+}
+
+export function clearAllMissing(root) {
+  if (!root) return;
+  root.querySelectorAll('.is-missing').forEach((n) => n.classList.remove('is-missing'));
+  root.querySelectorAll('.fld-err-msg').forEach((n) => n.remove());
+  root.querySelectorAll('[aria-invalid]').forEach((n) => n.removeAttribute('aria-invalid'));
+}
+
+export function focusMissing(target) {
+  if (!target) return;
+  if (target.scrollIntoView) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const focusable = target.matches && target.matches('input, select, textarea, button')
+    ? target
+    : (target.querySelector && target.querySelector('input, select, textarea, button'));
+  if (focusable && focusable.focus) setTimeout(() => focusable.focus(), 120);
+}
+
 export { esc };

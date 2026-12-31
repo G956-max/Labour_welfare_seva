@@ -8,7 +8,7 @@ const Q = {
   insUser: 'INSERT INTO users(id, username, name, role, pass_hash, aadhaar, mobile, dob, gender, address, photo, signature, details, active, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
   listUsers: `SELECT u.id, u.username, u.name, u.role, u.aadhaar, u.mobile, u.dob, u.gender, u.address, u.photo, u.signature, u.details, u.active, u.created_by, u.created_at, u.last_login, c.name AS created_by_name
               FROM users u LEFT JOIN users c ON c.id = u.created_by`,
-  getRec: 'SELECT data, deleted FROM records WHERE coll = ? AND id = ?',
+  getRec: 'SELECT data, deleted, version FROM records WHERE coll = ? AND id = ?',
   upsertRec: `INSERT INTO records(coll, id, data, version, deleted, updated_by, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)
               ON CONFLICT(coll, id) DO UPDATE SET data = excluded.data, version = excluded.version, deleted = 0,
               updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
@@ -131,6 +131,7 @@ async function create() {
     // ---------- counters ----------
     getCounter: (key) => counter(d, key),
     incrCounter: (key) => incr(d, key),
+    getVersion: () => counter(d, 'version'),
 
     // ---------- records ----------
     async allLive() {
@@ -147,13 +148,14 @@ async function create() {
           .map((r) => ({ coll: r.coll, id: r.id, deleted: !!r.deleted, data: r.deleted ? null : JSON.parse(r.data) })),
       };
     },
-    // items: [{coll, id, del, rec}] ; compute(item, oldData) -> { data } (or throws). All in one transaction.
+    // items: [{coll, id, del, rec}] ; compute(item, oldData, oldVersion) -> { data } (or throws). All in one transaction.
     async sync(items, compute, by, ts) {
       return d.tx(async (t) => {
         for (const it of items) {
           const row = await t.get(Q.getRec, [it.coll, it.id]);
           const old = row && !row.deleted ? JSON.parse(row.data) : null;
-          const out = compute(it, old);
+          const oldVersion = row ? Number(row.version) : 0;
+          const out = compute(it, old, oldVersion);
           if (out.receipt) await raiseTo(t, 'receipt', out.receipt);
           if (it.del) await t.run(Q.delRec, [await incr(t, 'version'), by, ts, it.coll, it.id]);
           else await t.run(Q.upsertRec, [it.coll, it.id, JSON.stringify(out.data), await incr(t, 'version'), by, ts]);
@@ -168,11 +170,12 @@ async function create() {
         await setCounter(t, 'receipt', receipt);
       });
     },
-    async restoreScoped(records, receipt, by, ts, ownerId, docKeys = []) {
+    async restoreScoped(records, receipt, by, ts, ownerId, docKeys = [], { preserveNewerLedger = true } = {}) {
       await d.tx(async (t) => {
         const live = await t.all('SELECT coll, id, data FROM records WHERE deleted = 0');
         const ownerCustIds = new Set();
         const ownerAppIds = new Set();
+        const incomingByKey = new Map(records.map((r) => [`${r.coll}:${r.id}`, r.data]));
         for (const r of live) {
           if (r.coll === 'customers' && r.data) {
             const p = JSON.parse(r.data);
@@ -187,6 +190,7 @@ async function create() {
             }
           }
         }
+        const skippedNewerLedger = new Set();
         for (const r of live) {
           if (r.coll === 'doc') {
             if (docKeys.includes(r.id)) await t.run(Q.delRec, [await incr(t, 'version'), by, ts, r.coll, r.id]);
@@ -201,9 +205,22 @@ async function create() {
           const owned = (r.coll === 'customers' && ownerCustIds.has(r.id))
             || (['applications', 'enquiries', 'reminders'].includes(r.coll) && (p.customerId ? ownerCustIds.has(p.customerId) : p.createdById === ownerId))
             || (r.coll === 'ledger' && (p.appId ? ownerAppIds.has(p.appId) : p.createdById === ownerId));
-          if (owned) await t.run(Q.delRec, [await incr(t, 'version'), by, ts, r.coll, r.id]);
+          if (!owned) continue;
+          if (preserveNewerLedger && r.coll === 'ledger') {
+            const inc = incomingByKey.get(`ledger:${r.id}`);
+            const curDate = String(p.updatedAt || p.createdAt || p.date || '');
+            const incDate = inc ? String(inc.updatedAt || inc.createdAt || inc.date || '') : '';
+            if (!inc || (curDate && incDate && curDate > incDate)) {
+              skippedNewerLedger.add(`ledger:${r.id}`);
+              continue; // Preserve existing / newer payment ledger entries!
+            }
+          }
+          await t.run(Q.delRec, [await incr(t, 'version'), by, ts, r.coll, r.id]);
         }
-        for (const r of records) await t.run(Q.upsertRec, [r.coll, r.id, JSON.stringify(r.data), await incr(t, 'version'), by, ts]);
+        for (const r of records) {
+          if (skippedNewerLedger.has(`${r.coll}:${r.id}`)) continue;
+          await t.run(Q.upsertRec, [r.coll, r.id, JSON.stringify(r.data), await incr(t, 'version'), by, ts]);
+        }
         if (receipt > 0) await raiseTo(t, 'receipt', receipt);
       });
     },

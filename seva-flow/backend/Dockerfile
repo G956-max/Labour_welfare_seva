@@ -24,10 +24,15 @@ FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/opt/venv/bin:$PATH"
+    PATH="/opt/venv/bin:$PATH" \
+    PDF_TAMIL_FONT_PATH="/usr/share/fonts/truetype/noto/NotoSansTamil-Regular.ttf" \
+    FORWARDED_ALLOW_IPS="127.0.0.1"
 
-# Create dedicated non-root system user and group
-RUN groupadd --system --gid 10001 sevaflow \
+# Install Unicode Tamil fonts for ReportLab PDF receipts/reports and create non-root user
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-noto-core \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 sevaflow \
     && useradd --system --uid 10001 --gid sevaflow --no-create-home --shell /usr/sbin/nologin sevaflow
 
 WORKDIR /app
@@ -45,4 +50,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--no-server-header"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" --no-server-header"]

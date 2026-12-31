@@ -102,10 +102,16 @@ export async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch (_) { return false; }
 }
 
+export function neutralizeCsvCell(c) {
+  const s = c == null ? '' : String(c);
+  if (s && /^[=+\-@\t\r]/.test(s)) return "'" + s;
+  return s;
+}
+
 export function toCSV(rows) {
   return rows.map((r) => r.map((c) => {
-    const s = c == null ? '' : String(c);
-    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    const s = neutralizeCsvCell(c);
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }).join(',')).join('\r\n');
 }
 

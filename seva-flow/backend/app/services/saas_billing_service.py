@@ -554,10 +554,13 @@ def process_subscription_webhook(
     provider: str,
     raw_body: bytes,
     signature: str,
+    timestamp: str = "",
     ip_address: str | None = None,
     request_id: str | None = None,
 ) -> dict[str, Any]:
-    """Verify HMAC signature, dedup, and activate subscription ONLY on verified payment."""
+    """Verify HMAC signature, dedup, lock, and activate ONLY on verified payment."""
+    import base64
+
     clean = (provider or "").strip().lower()
     secret = {
         "razorpay": settings.subscription_razorpay_webhook_secret.strip(),
@@ -569,8 +572,17 @@ def process_subscription_webhook(
             status_code=503,
             code="GATEWAY_NOT_CONFIGURED",
         )
-    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-    if not signature or not hmac.compare_digest(expected, signature.strip()):
+    sig_ok = False
+    if clean == "cashfree" and timestamp:
+        signed = timestamp.encode("utf-8") + raw_body
+        expected_b64 = base64.b64encode(
+            hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).digest()
+        ).decode("ascii")
+        sig_ok = bool(signature) and hmac.compare_digest(expected_b64, signature.strip())
+    if not sig_ok:
+        expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        sig_ok = bool(signature) and hmac.compare_digest(expected, signature.strip())
+    if not sig_ok:
         record_platform_audit(
             db,
             tenant_id=None,
@@ -584,7 +596,12 @@ def process_subscription_webhook(
         db.commit()
         raise AppError("Invalid webhook signature.", status_code=401, code="INVALID_SIGNATURE")
 
-    payload = json.loads(raw_body.decode("utf-8"))
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise AppError("Malformed webhook JSON.", status_code=400, code="BAD_WEBHOOK_JSON") from exc
+    if not isinstance(payload, dict):
+        raise AppError("Malformed webhook payload.", status_code=400, code="BAD_WEBHOOK_JSON")
     sha = hashlib.sha256(raw_body).hexdigest()
     evt_id = str(payload.get("event_id") or sha)[:160]
     existing = db.execute(
@@ -605,23 +622,47 @@ def process_subscription_webhook(
         payload_sha256=sha,
     )
     db.add(wh)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        return {"duplicate": True, "outcome": "IGNORED_DUPLICATE"}
 
-    order_id = str(payload.get("provider_order_id") or "").strip()
-    event_status = str(payload.get("status") or "").strip().upper()
-    pay = db.execute(
-        select(SubscriptionPayment).where(SubscriptionPayment.provider_order_id == order_id)
-    ).scalar_one_or_none()
+    # Support both SevaFlow normalized payload and official Razorpay payment.entity payload.
+    rzp_entity = (
+        payload.get("payload", {}).get("payment", {}).get("entity")
+        if isinstance(payload.get("payload"), dict)
+        else None
+    )
+    if isinstance(rzp_entity, dict):
+        order_id = str(rzp_entity.get("order_id") or "").strip()
+        event_status = "PAID" if rzp_entity.get("status") == "captured" else "FAILED"
+        claimed_amt = _money(Decimal(int(rzp_entity.get("amount") or 0)) / Decimal("100"))
+        provider_pay_id = str(rzp_entity.get("id") or "")[:120] or None
+    else:
+        order_id = str(payload.get("provider_order_id") or "").strip()
+        event_status = str(payload.get("status") or "").strip().upper()
+        claimed_amt = _money(payload.get("amount_inr", ZERO))
+        provider_pay_id = str(payload.get("provider_payment_id") or "")[:120] or None
+
+    pay_stmt = select(SubscriptionPayment).where(SubscriptionPayment.provider_order_id == order_id)
+    if db.get_bind().dialect.name == "postgresql":
+        pay_stmt = pay_stmt.with_for_update()
+    pay = db.execute(pay_stmt).scalar_one_or_none()
     if pay is None:
         wh.processed = True
         wh.outcome = "ORDER_NOT_FOUND"
         db.commit()
         return {"duplicate": False, "outcome": "ORDER_NOT_FOUND"}
+    if pay.status == "VERIFIED_SUCCESS" and pay.signature_verified:
+        wh.processed = True
+        wh.outcome = "ALREADY_PROCESSED"
+        db.commit()
+        return {"duplicate": True, "outcome": "ALREADY_PROCESSED"}
 
     now = _utcnow()
     inv = db.get(SubscriptionInvoice, pay.invoice_id)
     if event_status == "PAID":
-        claimed_amt = _money(payload.get("amount_inr", ZERO))
         if claimed_amt != _money(pay.amount_inr):
             wh.processed = True
             wh.outcome = "AMOUNT_MISMATCH"
@@ -629,7 +670,7 @@ def process_subscription_webhook(
             raise AppError("Payment amount mismatch.", status_code=409, code="AMOUNT_MISMATCH")
         pay.status = "VERIFIED_SUCCESS"
         pay.signature_verified = True
-        pay.provider_payment_id = str(payload.get("provider_payment_id") or "")[:120] or None
+        pay.provider_payment_id = provider_pay_id
         pay.verified_at = now
         if inv is not None:
             inv.status = "PAID"
@@ -675,6 +716,7 @@ def change_plan(
     target_plan_code: str,
     change_type: str,
     confirmed: bool,
+    paid_invoice_id: str | None = None,
     ip_address: str | None = None,
     request_id: str | None = None,
 ) -> dict[str, Any]:
@@ -707,6 +749,41 @@ def change_plan(
     tax = _money((max(ZERO, diff) * _money(target.tax_rate_pct)) / Decimal("100"))
     prev_plan_id = sub.plan_id
     if change_type == "UPGRADE":
+        # Prevent unpaid immediate upgrades to higher-priced plans!
+        if diff > ZERO:
+            if not paid_invoice_id:
+                raise AppError(
+                    "Paid upgrade requires a verified paid invoice (complete checkout first).",
+                    status_code=402,
+                    code="PAYMENT_REQUIRED",
+                )
+            paid_inv = db.execute(
+                select(SubscriptionInvoice).where(
+                    SubscriptionInvoice.id == paid_invoice_id,
+                    SubscriptionInvoice.tenant_id == tenant_id,
+                    SubscriptionInvoice.status == "PAID",
+                )
+            ).scalar_one_or_none()
+            if paid_inv is None or _money(paid_inv.subtotal_inr) < new_p:
+                raise AppError(
+                    "Verified paid invoice for the target plan is required before upgrading.",
+                    status_code=402,
+                    code="PAYMENT_REQUIRED",
+                )
+            verified_pay = db.execute(
+                select(SubscriptionPayment.id).where(
+                    SubscriptionPayment.tenant_id == tenant_id,
+                    SubscriptionPayment.invoice_id == paid_inv.id,
+                    SubscriptionPayment.status == "VERIFIED_SUCCESS",
+                    SubscriptionPayment.signature_verified.is_(True),
+                )
+            ).first()
+            if verified_pay is None:
+                raise AppError(
+                    "Invoice payment has not been verified by the payment gateway.",
+                    status_code=402,
+                    code="PAYMENT_REQUIRED",
+                )
         sub.plan_id = target.id
         sub.pending_downgrade_plan_id = None
         mode = "IMMEDIATE"
@@ -836,6 +913,21 @@ def record_usage_and_enforce(
         limit_val: int | None = None
         sub = _get_current_sub(db, tenant_id)
         if sub is not None:
+            now_utc = _utcnow()
+            trial_expired = (
+                sub.status == "TRIAL"
+                and sub.trial_end_at is not None
+                and (
+                    sub.trial_end_at
+                    if sub.trial_end_at.tzinfo
+                    else sub.trial_end_at.replace(tzinfo=UTC)
+                )
+                < now_utc
+            )
+            if enforce_limit and (
+                sub.status in {"EXPIRED", "CANCELLED", "SUSPENDED"} or trial_expired
+            ):
+                return False, curr_used, 0
             ent = db.execute(
                 select(PlanEntitlement).where(
                     PlanEntitlement.plan_id == sub.plan_id,
@@ -876,11 +968,14 @@ def record_usage_and_enforce(
 
 # ==================== Subscription Invoice PDF ====================
 def render_subscription_invoice_pdf(inv: SubscriptionInvoice, centre: Centre) -> bytes:
+    from app.services.pdf_fonts import get_pdf_fonts
+
+    reg_font, bold_font, ital_font, _ = get_pdf_fonts()
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
     _, height = A4
     y = height - 22 * mm
-    c.setFont("Helvetica-Bold", 16)
+    c.setFont(bold_font, 16)
     c.setFillColor(colors.HexColor("#0f2b5b"))
     heading = (
         "SevaFlow Tax Invoice"
@@ -889,7 +984,7 @@ def render_subscription_invoice_pdf(inv: SubscriptionInvoice, centre: Centre) ->
     )
     c.drawString(20 * mm, y, heading)
     y -= 8 * mm
-    c.setFont("Helvetica", 10)
+    c.setFont(reg_font, 10)
     c.setFillColor(colors.black)
     lines = [
         f"Invoice Number: {inv.invoice_number}",
@@ -905,7 +1000,7 @@ def render_subscription_invoice_pdf(inv: SubscriptionInvoice, centre: Centre) ->
         c.drawString(20 * mm, y, line)
         y -= 7 * mm
     y -= 8 * mm
-    c.setFont("Helvetica-Oblique", 8)
+    c.setFont(ital_font, 8)
     c.setFillColor(colors.HexColor("#64748b"))
     c.drawString(
         20 * mm,

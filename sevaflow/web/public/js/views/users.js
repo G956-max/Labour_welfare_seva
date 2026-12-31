@@ -3,7 +3,7 @@
 // Signature (draw on canvas or upload), Personal/Contact/Bank details, and Login credentials.
 import { $, $$, html, raw, fmtDate, fmtDateTime, formData, initials, fmtBytes, fmtMB, compressImageTo50KB } from '../util.js';
 import { role, can } from '../store.js';
-import { icon, toast, openDrawer, closeDrawer, emptyState, field, select } from '../ui.js';
+import { icon, toast, openDrawer, closeDrawer, emptyState, field, select, clearFieldError, markFieldMissing, clearAllMissing, focusMissing } from '../ui.js';
 import { go, refresh } from '../nav.js';
 
 const ROLE_LABEL = { admin: 'Admin', manager: 'Manager', employee: 'Employee' };
@@ -446,7 +446,7 @@ function detailsFields(u = {}) {
 }
 
 function userForm(r) {
-  const d = openDrawer(`புதிய ${ROLE_LABEL[r]}`, html`<form class="form" id="u-form" autocomplete="off">
+  const d = openDrawer(`புதிய ${ROLE_LABEL[r]}`, html`<form class="form" id="u-form" autocomplete="off" novalidate>
     <div class="sec">1 · அடையாளம், Photo, Aadhaar Photo &amp; Signature</div>
     <div class="cols2">
       ${field('பெயர் / Full name', 'name', '', { required: true, attrs: 'autofocus' })}
@@ -458,22 +458,44 @@ function userForm(r) {
     <div class="sec">4 · Login கணக்கு</div>
     ${field('Username (login-க்கு)', 'username', '', { required: true, attrs: 'pattern="[a-zA-Z0-9._\\-]{3,32}" autocomplete="off"', hint: '3–32 எழுத்து: a-z, 0-9, . _ -' })}
     <div class="cols2">
-      ${field('Password', 'password', '', { type: 'password', required: true, attrs: 'minlength="6" autocomplete="new-password"', hint: 'குறைந்தது 6 எழுத்துகள்' })}
-      ${field('Password மீண்டும்', 'password2', '', { type: 'password', required: true, attrs: 'minlength="6" autocomplete="new-password"' })}
+      ${field('Password', 'password', '', { type: 'password', required: true, attrs: 'minlength="12" autocomplete="new-password"', hint: 'குறைந்தது 12 எழுத்துகள் (A-Z, a-z, 0-9)' })}
+      ${field('Password மீண்டும்', 'password2', '', { type: 'password', required: true, attrs: 'minlength="12" autocomplete="new-password"' })}
     </div>
     <div class="note">${r === 'manager'
       ? 'Manager: தினசரி வேலை, Cash Book, Reports, Employee கணக்குகளை உருவாக்கலாம் (இதே Photo + Aadhaar + Signature form-உடன்). Settings மாற்ற முடியாது.'
       : 'Employee: Customers, Applications, Camp Queue, Reminders, Enquiries. நீக்க, Cash Book, Reports, Staff Analytics, Settings அனுமதி இல்லை.'}</div>
+    <div id="u-form-err"></div>
     <div class="form-foot"><button type="button" class="btn ghost" data-cancel>ரத்து</button><button class="btn primary">உருவாக்கு</button></div></form>`, { wide: true });
   const form = $('#u-form', d);
   bindAadhaarDigits(form);
   const media = bindMedia(form);
+  form.addEventListener('input', (e) => { if (e.target && e.target.name) clearFieldError(e.target); });
+  form.addEventListener('change', (e) => { if (e.target && e.target.name) clearFieldError(e.target); });
   form.querySelector('[data-cancel]').onclick = closeDrawer;
   form.onsubmit = async (e) => {
     e.preventDefault();
+    clearAllMissing(form);
+    const errBox = $('#u-form-err', d);
+    if (errBox) errBox.innerHTML = '';
     if (media.busy) { toast('Aadhaar photo 50 KB-ஆக மாற்றப்பட்டு வருகிறது — காத்திருக்கவும்', 'err'); return; }
     const v = formData(form);
-    if (v.password !== v.password2) { toast('இரண்டு password-உம் ஒன்றாக இல்லை', 'err'); return; }
+    const missing = [];
+    const addU = (name, label, msg) => { markFieldMissing(form.elements[name], msg); missing.push(label); return form.elements[name]; };
+    let firstEl = null;
+    const track = (el) => { if (!firstEl) firstEl = el; };
+    if (!v.name) track(addU('name', 'பெயர்', 'பெயர் கட்டாயம் நிரப்பவும்'));
+    if (!/^\d{12}$/.test(v.aadhaar || '')) track(addU('aadhaar', 'Aadhaar', '12 இலக்க Aadhaar எண் தேவை'));
+    if (!/^[a-zA-Z0-9._-]{3,32}$/.test(v.username || '')) track(addU('username', 'Username', '3–32 எழுத்துகள் (a-z, 0-9, . _ -)'));
+    if (!v.password || v.password.length < 12 || !/[a-z]/.test(v.password) || !/[A-Z]/.test(v.password) || !/\d/.test(v.password)) {
+      track(addU('password', 'Password', 'குறைந்தது 12 எழுத்து (A-Z, a-z, 0-9)'));
+    }
+    if (!v.password2 || v.password !== v.password2) track(addU('password2', 'Password மீண்டும்', 'இரண்டு password-உம் ஒன்றாக இருக்க வேண்டும்'));
+    if (missing.length) {
+      if (errBox) errBox.innerHTML = String(html`<div class="missing-summary"><b>⚠ ${missing.length} இடங்கள் நிரப்பப்படவில்லை / தவறாக உள்ளன</b> — சிவப்பு நிறத்தில் highlight செய்யப்பட்டுள்ளது.<small>${missing.join(', ')}</small></div>`);
+      toast(`${missing.length} இடங்களை நிரப்பவும் (சிவப்பு highlight)`, 'err');
+      focusMissing(firstEl);
+      return;
+    }
     const details = {
       ...pickDetails(v),
       ...(media.aadhaarPhoto ? {
@@ -505,7 +527,7 @@ function userForm(r) {
 }
 
 function editForm(u) {
-  const d = openDrawer(`${u.name} — ${ROLE_LABEL[u.role]}`, html`<form class="form" id="ue-form" autocomplete="off">
+  const d = openDrawer(`${u.name} — ${ROLE_LABEL[u.role]}`, html`<form class="form" id="ue-form" autocomplete="off" novalidate>
     <div class="fld"><span>Username</span><code class="mono">${u.username}</code></div>
     <div class="sec">1 · அடையாளம், Photo, Aadhaar Photo &amp; Signature</div>
     <div class="cols2">
@@ -515,17 +537,36 @@ function editForm(u) {
     ${mediaBlock(u.photo || '', u.signature || '', u.details || {})}
     ${detailsFields(u)}
     <div class="sec">4 · கணக்கு / Password</div>
-    ${field('புதிய password (மாற்ற மட்டும்)', 'password', '', { type: 'password', attrs: 'minlength="6" autocomplete="new-password"', hint: 'காலியாக விட்டால் மாறாது. மாற்றினால் அவர் மீண்டும் login செய்ய வேண்டும்.' })}
+    ${field('புதிய password (மாற்ற மட்டும்)', 'password', '', { type: 'password', attrs: 'minlength="12" autocomplete="new-password"', hint: 'காலியாக விட்டால் மாறாது. குறைந்தது 12 எழுத்துகள் (A-Z, a-z, 0-9).' })}
     <label class="check-row"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> கணக்கு Active (எடுத்தால் login செய்ய முடியாது)</label>
+    <div id="ue-form-err"></div>
     <div class="form-foot"><button type="button" class="btn ghost" data-cancel>ரத்து</button><button class="btn primary">சேமி</button></div></form>`, { wide: true });
   const form = $('#ue-form', d);
   bindAadhaarDigits(form);
   const media = bindMedia(form, { photo: u.photo || '', signature: u.signature || '', details: u.details || {} });
+  form.addEventListener('input', (e) => { if (e.target && e.target.name) clearFieldError(e.target); });
+  form.addEventListener('change', (e) => { if (e.target && e.target.name) clearFieldError(e.target); });
   form.querySelector('[data-cancel]').onclick = closeDrawer;
   form.onsubmit = async (e) => {
     e.preventDefault();
+    clearAllMissing(form);
+    const errBox = $('#ue-form-err', d);
+    if (errBox) errBox.innerHTML = '';
     if (media.busy) { toast('Aadhaar photo 50 KB-ஆக மாற்றப்பட்டு வருகிறது — காத்திருக்கவும்', 'err'); return; }
     const v = formData(form);
+    const missing = [];
+    let firstEl = null;
+    if (!v.name) { markFieldMissing(form.elements.name, 'பெயர் கட்டாயம் நிரப்பவும்'); missing.push('பெயர்'); firstEl = form.elements.name; }
+    if (v.aadhaar && !/^\d{12}$/.test(v.aadhaar)) { markFieldMissing(form.elements.aadhaar, '12 இலக்க Aadhaar எண் தேவை'); missing.push('Aadhaar'); firstEl = firstEl || form.elements.aadhaar; }
+    if (v.password && (v.password.length < 12 || !/[a-z]/.test(v.password) || !/[A-Z]/.test(v.password) || !/\d/.test(v.password))) {
+      markFieldMissing(form.elements.password, 'குறைந்தது 12 எழுத்து (A-Z, a-z, 0-9)'); missing.push('Password'); firstEl = firstEl || form.elements.password;
+    }
+    if (missing.length) {
+      if (errBox) errBox.innerHTML = String(html`<div class="missing-summary"><b>⚠ ${missing.length} இடங்கள் தவறாக / காலியாக உள்ளன</b> — சிவப்பு நிறத்தில் highlight செய்யப்பட்டுள்ளது.<small>${missing.join(', ')}</small></div>`);
+      toast(`${missing.length} இடங்களை சரிபார்க்கவும் (சிவப்பு highlight)`, 'err');
+      focusMissing(firstEl);
+      return;
+    }
     const details = {
       ...pickDetails(v),
       ...(media.aadhaarPhoto ? {
@@ -562,8 +603,8 @@ export function openMyAccount() {
         <div class="form-foot mt"><button type="button" class="btn primary" id="pw-logout">Logout</button></div>`
       : html`<form class="form" id="pw-form" autocomplete="off"><div class="sec">Password மாற்று</div>
         ${field('தற்போதைய password', 'current', '', { type: 'password', required: true, attrs: 'autocomplete="current-password"' })}
-        ${field('புதிய password', 'next', '', { type: 'password', required: true, attrs: 'minlength="6" autocomplete="new-password"' })}
-        ${field('புதிய password மீண்டும்', 'next2', '', { type: 'password', required: true, attrs: 'minlength="6" autocomplete="new-password"' })}
+        ${field('புதிய password', 'next', '', { type: 'password', required: true, attrs: 'minlength="12" autocomplete="new-password"', hint: 'குறைந்தது 12 எழுத்துகள் (A-Z, a-z, 0-9)' })}
+        ${field('புதிய password மீண்டும்', 'next2', '', { type: 'password', required: true, attrs: 'minlength="12" autocomplete="new-password"' })}
         <div class="form-foot"><button type="button" class="btn ghost" id="pw-logout">Logout</button><span class="grow"></span><button class="btn primary">Password மாற்று</button></div></form>`}`);
   $('#pw-logout', d).onclick = () => window.desk.logout();
   const pwForm = $('#pw-form', d);

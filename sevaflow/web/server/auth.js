@@ -6,14 +6,13 @@ const { repo } = require('./repo');
 const SESSION_DAYS = Number(process.env.SESSION_DAYS || 7);
 const COOKIE = 'md_sess';
 const ROLES = ['admin', 'manager', 'employee'];
-// Standard fixed Admin account (cannot be changed via UI or API; configurable only via server env vars).
+// Standard fixed Admin account (cannot be changed via UI or API; MUST come from server env vars).
 const ADMIN_USERNAME = String(process.env.ADMIN_USERNAME || 'admin').trim();
-const _IS_PROD = process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production';
-if (_IS_PROD && !process.env.ADMIN_PASSWORD) {
-  throw new Error('ADMIN_PASSWORD environment variable must be set in production.');
-}
-const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || 'Labour@2026');
+const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '');
 const ADMIN_NAME = String(process.env.ADMIN_NAME || 'Admin').trim();
+if (!ADMIN_PASSWORD) {
+  throw new Error('ADMIN_PASSWORD environment variable is required. Refusing to start with a default password.');
+}
 const isStandardAdmin = (u) => !!u && (u.role === 'admin' || String(u.username || '').toLowerCase() === ADMIN_USERNAME.toLowerCase());
 const timingSafeStrEq = (a, b) => {
   const ha = crypto.createHash('sha256').update(String(a || '')).digest();
@@ -37,9 +36,16 @@ function verifyPassword(pw, stored) {
 // A constant hash so unknown usernames take the same time as wrong passwords.
 const DUMMY = hashPassword(crypto.randomBytes(8).toString('hex'));
 
+const PASSWORD_MIN_LENGTH = Math.max(8, Number(process.env.PASSWORD_MIN_LENGTH || 12));
+
 function validatePassword(pw) {
-  if (typeof pw !== 'string' || pw.length < 6) return 'Password குறைந்தது 6 எழுத்துகள் இருக்க வேண்டும்';
+  if (typeof pw !== 'string' || pw.length < PASSWORD_MIN_LENGTH) {
+    return `Password குறைந்தது ${PASSWORD_MIN_LENGTH} எழுத்துகள் இருக்க வேண்டும்`;
+  }
   if (pw.length > 128) return 'Password மிக நீளம்';
+  if (!/[a-z]/.test(pw) || !/[A-Z]/.test(pw) || !/\d/.test(pw)) {
+    return 'Password-ல் சிறிய எழுத்து (a-z), பெரிய எழுத்து (A-Z), மற்றும் எண் (0-9) அவசியம்';
+  }
   return null;
 }
 function validateUsername(u) {

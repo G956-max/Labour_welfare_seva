@@ -333,7 +333,15 @@ def test_plans_trials_checkout_webhooks_quotas_revenue_isolation_and_support(
         )
         assert ok_rep is True
 
-    # 6. Upgrade requires confirmation, downgrade schedules NEXT_CYCLE without deleting data.
+    # 6. Client discount blocked (403), unpaid upgrade blocked (402), paid upgrade succeeds.
+    assert (
+        tc.post(
+            "/api/v1/subscriptions/checkout",
+            json={"plan_code": "GROWTH", "billing_cycle": "MONTHLY", "discount_inr": "500.00"},
+            headers=_hdr(tok_a, c_a, **{"Idempotency-Key": "co-disc-bad"}),
+        ).status_code
+        == 403
+    )
     assert (
         tc.post(
             "/api/v1/subscriptions/upgrade",
@@ -342,9 +350,43 @@ def test_plans_trials_checkout_webhooks_quotas_revenue_isolation_and_support(
         ).status_code
         == 422
     )
+    assert (
+        tc.post(
+            "/api/v1/subscriptions/upgrade",
+            json={"target_plan_code": "GROWTH", "confirmed": True},
+            headers=_hdr(tok_a, c_a),
+        ).status_code
+        == 402
+    )
+    co_g = tc.post(
+        "/api/v1/subscriptions/checkout",
+        json={"plan_code": "GROWTH", "billing_cycle": "MONTHLY"},
+        headers=_hdr(tok_a, c_a, **{"Idempotency-Key": "co-a-growth"}),
+    ).json()["data"]
+    wh_g = json.dumps(
+        {
+            "event_id": "wh-pay-growth",
+            "provider_order_id": co_g["provider_order_id"],
+            "provider_payment_id": "pay_rzp_g",
+            "amount_inr": co_g["total_amount_inr"],
+            "status": "PAID",
+        }
+    ).encode("utf-8")
+    assert (
+        tc.post(
+            "/api/v1/subscriptions/webhooks/razorpay",
+            content=wh_g,
+            headers={"X-Razorpay-Signature": _sign(wh_g)},
+        ).status_code
+        == 200
+    )
     upg = tc.post(
         "/api/v1/subscriptions/upgrade",
-        json={"target_plan_code": "GROWTH", "confirmed": True},
+        json={
+            "target_plan_code": "GROWTH",
+            "confirmed": True,
+            "paid_invoice_id": co_g["invoice_id"],
+        },
         headers=_hdr(tok_a, c_a),
     )
     assert upg.status_code == 200 and upg.json()["data"]["effective_mode"] == "IMMEDIATE"
@@ -384,9 +426,16 @@ def test_plans_trials_checkout_webhooks_quotas_revenue_isolation_and_support(
                 received_by=oa_id,
             )
         )
-        sub_pay = db.execute(
-            select(SubscriptionPayment).where(SubscriptionPayment.tenant_id == c_a)
-        ).scalar_one()
+        sub_pay = (
+            db.execute(
+                select(SubscriptionPayment)
+                .where(SubscriptionPayment.tenant_id == c_a)
+                .order_by(SubscriptionPayment.created_at.asc())
+            )
+            .scalars()
+            .first()
+        )
+        assert sub_pay is not None
         db.add(
             SubscriptionRefund(
                 tenant_id=c_a,
@@ -405,9 +454,10 @@ def test_plans_trials_checkout_webhooks_quotas_revenue_isolation_and_support(
     rd = rev.json()["data"]
     assert rd["mrr_inr"] == "2000.00"
     assert rd["arr_inr"] == "24000.00"
-    assert rd["verified_collected_cash_inr"] == "1180.00"  # MUST NOT include 9999.00 customer pay!
+    # STARTER (1180.00) + GROWTH (2360.00) = 3540.00; MUST NOT include 9999.00 customer pay!
+    assert rd["verified_collected_cash_inr"] == "3540.00"
     assert rd["refunds_inr"] == "180.00"
-    assert rd["net_collected_cash_inr"] == "1000.00"
+    assert rd["net_collected_cash_inr"] == "3360.00"
     assert rd["trial_conversion_rate_pct"] == 100.0
 
     # 8. Cross-centre isolation + support ticket internal note privacy.

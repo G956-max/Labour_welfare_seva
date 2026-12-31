@@ -3,10 +3,11 @@
   "outputDirectory": "public",
   "functions": {
     "api/index.js": {
-      "includeFiles": "public/**"
+      "includeFiles": "{public/**,server/pages/**}"
     }
   },
   "rewrites": [
+    { "source": "/", "destination": "/api/index" },
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/login", "destination": "/api/index" },
     { "source": "/admin", "destination": "/api/index" },

@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     allowed_hosts: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["localhost", "127.0.0.1", "testserver"]
     )
+    trust_proxy_headers: bool = Field(default=False)
+    pdf_tamil_font_path: str = Field(default="")
     max_request_body_bytes: int = Field(default=2 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
     cookie_secure: bool | None = Field(default=None)
     session_days: int = Field(default=7, ge=1, le=90)

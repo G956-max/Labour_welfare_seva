@@ -6,6 +6,9 @@
   "main": "src/main.js",
   "author": "Maiyam Desk",
   "license": "UNLICENSED",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win --x64"

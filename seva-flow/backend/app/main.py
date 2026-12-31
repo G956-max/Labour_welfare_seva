@@ -45,7 +45,10 @@ def _mount_frontend(app: FastAPI, frontend_dir: Path) -> None:
         user = get_session_user(db, request.cookies.get(SESSION_COOKIE))
         if user is None:
             return RedirectResponse(url="/login", status_code=302)
-        return FileResponse(frontend_dir / "index.html")
+        shell = frontend_dir / "index.html"
+        if not shell.is_file():
+            shell = frontend_dir.parent / "server" / "pages" / "index.html"
+        return FileResponse(shell)
 
     app.mount("/", StaticFiles(directory=str(frontend_dir), html=False), name="frontend-static")
 
