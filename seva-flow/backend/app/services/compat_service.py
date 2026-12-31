@@ -559,7 +559,6 @@ def get_changes_since(
 _REQUIRED_CUSTOMER_FIELDS = (
     ("name", "Name"),
     ("mobile", "Mobile"),
-    ("altMobile", "Alt Mobile"),
     ("gender", "Gender"),
     ("dob", "DOB"),
     ("aadhaar", "Aadhaar"),
@@ -571,9 +570,6 @@ _REQUIRED_CUSTOMER_FIELDS = (
     ("village", "Village"),
     ("pincode", "Pincode"),
     ("rationNo", "Ration Card"),
-    ("cardNo", "Card / Reg No"),
-    ("cardRegDate", "Card Reg Date"),
-    ("cardExpiry", "Card Expiry"),
     ("bankName", "Bank Name"),
     ("bankBranch", "Bank Branch"),
     ("accNo", "Account No"),
@@ -658,7 +654,7 @@ def _validate_new_customer(rec: dict[str, Any]) -> None:
     ifsc = str(rec.get("ifsc") or "").strip().upper()
     if not re.fullmatch(r"\d{10}", mobile):
         raise BadCompatPayloadError("Mobile must be 10 digits.")
-    if not re.fullmatch(r"\d{10}", alt_mobile):
+    if alt_mobile and not re.fullmatch(r"\d{10}", alt_mobile):
         raise BadCompatPayloadError("Alt Mobile must be 10 digits.")
     if rec.get("gender") not in {"M", "F", "T"}:
         raise BadCompatPayloadError("Gender must be M, F, or T.")
@@ -670,7 +666,11 @@ def _validate_new_customer(rec: dict[str, Any]) -> None:
         raise BadCompatPayloadError("Account No must be 9-18 digits.")
     if not _IFSC_RE.match(ifsc):
         raise BadCompatPayloadError("Invalid IFSC code format.")
-    if str(rec.get("cardExpiry")) < str(rec.get("cardRegDate")):
+    if (
+        rec.get("cardRegDate")
+        and rec.get("cardExpiry")
+        and str(rec.get("cardExpiry")) < str(rec.get("cardRegDate"))
+    ):
         raise BadCompatPayloadError("Card Expiry must be on or after Card Reg Date.")
     _validate_customer_documents(rec.get("documents"), required_all=True)
 

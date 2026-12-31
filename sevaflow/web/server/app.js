@@ -40,11 +40,10 @@ class BadRequest extends Error {}
 class Conflict extends Error {}
 
 const REQUIRED_CUSTOMER_FIELDS = [
-  ['name', 'Name'], ['mobile', 'Mobile'], ['altMobile', 'Alt Mobile'], ['gender', 'Gender'],
+  ['name', 'Name'], ['mobile', 'Mobile'], ['gender', 'Gender'],
   ['dob', 'DOB'], ['aadhaar', 'Aadhaar'], ['occupation', 'Occupation'], ['guardian', 'Guardian'],
   ['address', 'Address'], ['district', 'District'], ['taluk', 'Taluk'], ['village', 'Village'],
-  ['pincode', 'Pincode'], ['rationNo', 'Ration Card'], ['cardNo', 'Card / Reg No'],
-  ['cardRegDate', 'Card Reg Date'], ['cardExpiry', 'Card Expiry'],
+  ['pincode', 'Pincode'], ['rationNo', 'Ration Card'],
   ['bankName', 'Bank Name'], ['bankBranch', 'Bank Branch'], ['accNo', 'Account No'], ['ifsc', 'IFSC'],
 ];
 
@@ -53,19 +52,19 @@ function validateNewCustomer(rec) {
     if (!String(rec[k] ?? '').trim()) throw new BadRequest(`${label} is required for a new customer.`);
   }
   const mob = String(rec.mobile).replace(/\D/g, '');
-  const altMob = String(rec.altMobile).replace(/\D/g, '');
+  const altMob = String(rec.altMobile ?? '').replace(/\D/g, '');
   const aadhaar = String(rec.aadhaar).replace(/\D/g, '');
   const pincode = String(rec.pincode).replace(/\D/g, '');
   const accNo = String(rec.accNo).replace(/\D/g, '');
   const ifsc = String(rec.ifsc).trim().toUpperCase();
   if (!/^[0-9]{10}$/.test(mob)) throw new BadRequest('Mobile must be 10 digits.');
-  if (!/^[0-9]{10}$/.test(altMob)) throw new BadRequest('Alt Mobile must be 10 digits.');
+  if (altMob && !/^[0-9]{10}$/.test(altMob)) throw new BadRequest('Alt Mobile must be 10 digits.');
   if (!['M', 'F', 'T'].includes(rec.gender)) throw new BadRequest('Gender must be M, F, or T.');
   if (!/^[0-9]{12}$/.test(aadhaar)) throw new BadRequest('Aadhaar must be 12 digits.');
   if (!/^[0-9]{6}$/.test(pincode)) throw new BadRequest('Pincode must be 6 digits.');
   if (!/^[0-9]{9,18}$/.test(accNo)) throw new BadRequest('Account No must be 9-18 digits.');
   if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) throw new BadRequest('Invalid IFSC code format.');
-  if (String(rec.cardExpiry) < String(rec.cardRegDate)) {
+  if (rec.cardRegDate && rec.cardExpiry && String(rec.cardExpiry) < String(rec.cardRegDate)) {
     throw new BadRequest('Card Expiry must be on or after Card Reg Date.');
   }
   validateCustomerDocuments(rec.documents, true);

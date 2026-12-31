@@ -64,7 +64,6 @@ async function exportCSV() {
 const REQUIRED_CUSTOMER_FIELDS = [
   ['name', 'பெயர் / Name'],
   ['mobile', 'Mobile'],
-  ['altMobile', 'மாற்று Mobile'],
   ['gender', 'பாலினம் / Gender'],
   ['dob', 'பிறந்த தேதி / DOB'],
   ['aadhaar', 'Aadhaar'],
@@ -76,9 +75,6 @@ const REQUIRED_CUSTOMER_FIELDS = [
   ['village', 'கிராமம் / Village'],
   ['pincode', 'Pincode'],
   ['rationNo', 'Ration card'],
-  ['cardNo', 'Card / Reg No'],
-  ['cardRegDate', 'பதிவு தேதி'],
-  ['cardExpiry', 'Valid till / Expiry'],
   ['bankName', 'Bank name'],
   ['bankBranch', 'Branch'],
   ['accNo', 'Account No'],
@@ -286,7 +282,7 @@ export function openCustomerForm(prefill = {}, onSaved) {
       <div class="cols2">
         ${field('பெயர் / Name', 'name', c.name, { required: true, attrs: 'autofocus' })}
         ${field('Mobile', 'mobile', c.mobile, { required: true, attrs: 'inputmode="numeric" maxlength="10" pattern="[0-9]{10}"', hint: '10 இலக்க எண்' })}
-        ${field('மாற்று Mobile', 'altMobile', c.altMobile, { required: req, attrs: 'inputmode="numeric" maxlength="10" pattern="[0-9]{10}"', hint: '10 இலக்க எண்' })}
+        ${field('மாற்று Mobile', 'altMobile', c.altMobile, { required: false, attrs: 'inputmode="numeric" maxlength="10" pattern="[0-9]{10}"', hint: '10 இலக்க எண் (விருப்பம்)' })}
         ${select('பாலினம் / Gender', 'gender', [['', '— தேர்வு செய்யவும் —'], ['M', 'ஆண் / Male'], ['F', 'பெண் / Female'], ['T', 'Transgender']], c.gender, { required: req })}
         ${field('பிறந்த தேதி / DOB', 'dob', c.dob, { type: 'date', required: req })}
         ${field('Aadhaar', 'aadhaar', c.aadhaar, { required: req, attrs: 'inputmode="numeric" maxlength="12" pattern="[0-9]{12}"', hint: '12 இலக்க எண்' })}
@@ -301,12 +297,6 @@ export function openCustomerForm(prefill = {}, onSaved) {
         ${field('கிராமம் / Village', 'village', c.village, { required: req })}
         ${field('Pincode', 'pincode', c.pincode, { required: req, attrs: 'inputmode="numeric" maxlength="6" pattern="[0-9]{6}"', hint: '6 இலக்க எண்' })}
         ${field('Ration card', 'rationNo', c.rationNo, { required: req })}
-      </div>
-      <div class="sec">நலவாரிய அட்டை · Welfare card</div>
-      <div class="cols3">
-        ${field('Card / Reg No', 'cardNo', c.cardNo, { required: req })}
-        ${field('பதிவு தேதி', 'cardRegDate', c.cardRegDate, { type: 'date', required: req })}
-        ${field('Valid till / Expiry', 'cardExpiry', c.cardExpiry, { type: 'date', required: req })}
       </div>
       <div class="sec">வங்கி · Bank</div>
       <div class="cols2">
@@ -389,7 +379,7 @@ export function openCustomerForm(prefill = {}, onSaved) {
     };
     const formatChecks = [
       ['mobile', 'Mobile', (val) => /^[0-9]{10}$/.test(val), '10 இலக்க எண் தேவை'],
-      ['altMobile', 'மாற்று Mobile', (val) => /^[0-9]{10}$/.test(val), '10 இலக்க எண் தேவை'],
+      ['altMobile', 'மாற்று Mobile', (val) => !val || /^[0-9]{10}$/.test(val), '10 இலக்க எண் தேவை'],
       ['gender', 'பாலினம் / Gender', (val) => ['M', 'F', 'T'].includes(val), 'பாலினம் தேர்வு செய்யவும்'],
       ['aadhaar', 'Aadhaar', (val) => /^[0-9]{12}$/.test(val), '12 இலக்க எண் தேவை'],
       ['pincode', 'Pincode', (val) => /^[0-9]{6}$/.test(val), '6 இலக்க எண் தேவை'],
@@ -409,9 +399,6 @@ export function openCustomerForm(prefill = {}, onSaved) {
           addErr(form.elements[k], label, errMsg);
         }
       }
-      if (!checked.has('cardExpiry') && !checked.has('cardRegDate') && v.cardExpiry < v.cardRegDate) {
-        addErr(form.elements.cardExpiry, 'Valid till / Expiry', 'Expiry தேதி பதிவு தேதிக்குப் பிறகு இருக்க வேண்டும்');
-      }
       for (const [k, en, ta] of CUSTOMER_DOCS) {
         if (!docsState[k] || !(docsState[k].dataUrl || docsState[k].hasFile)) {
           const card = form.querySelector(`[data-doc-card="${k}"]`);
@@ -423,9 +410,6 @@ export function openCustomerForm(prefill = {}, onSaved) {
       if (!String(v.name || '').trim()) addErr(form.elements.name, 'பெயர் / Name', 'பெயர் கட்டாயம் நிரப்பவும்');
       for (const [k, label, okFn, errMsg] of formatChecks) {
         if (String(v[k] || '').trim() && !okFn(v[k])) addErr(form.elements[k], label, errMsg);
-      }
-      if (v.cardExpiry && v.cardRegDate && v.cardExpiry < v.cardRegDate) {
-        addErr(form.elements.cardExpiry, 'Valid till / Expiry', 'Expiry தேதி பதிவு தேதிக்குப் பிறகு இருக்க வேண்டும்');
       }
     }
     if (missing.length) {
