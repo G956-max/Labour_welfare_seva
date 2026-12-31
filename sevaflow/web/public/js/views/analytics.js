@@ -1,6 +1,7 @@
-// Count-Only Analytics for Admin (all staff) and Manager (own team).
-// Displays form & customer COUNTS ONLY — ZERO customer personal details, ZERO monetary amounts.
-import { $, $$, html, raw, esc, fmtDate, todayISO, localDateOf, initials, toCSV, applyInlineMetrics, MONTH_SHORT } from '../util.js';
+// Analytics:
+// - Admin sees ALL Managers & Employees forms count AND revenue/income (daily, monthly, yearly, total).
+// - Manager sees OWN team FORM COUNTS ONLY (ZERO revenue/amounts).
+import { $, $$, html, raw, esc, fmtDate, money, todayISO, localDateOf, initials, toCSV, applyInlineMetrics, MONTH_SHORT } from '../util.js';
 import { store } from '../store.js';
 import { icon, toast, emptyState } from '../ui.js';
 import { go } from '../nav.js';
@@ -29,7 +30,7 @@ export function selectEmployeeForAnalytics(name) {
   state.selected = name || null;
 }
 
-function renderCountChartSVG({ items, activeIndex = -1, idPrefix = 'ch-cnt', barColor = 'var(--accent)', height = 220 }) {
+function renderCountChartSVG({ items, activeIndex = -1, idPrefix = 'ch-cnt', barColor = 'var(--accent)', height = 220, valueFmt = null }) {
   const W = 720, H = height;
   const padL = 42, padR = 16, padT = 22, padB = 34;
   const plotW = W - padL - padR;
@@ -53,11 +54,11 @@ function renderCountChartSVG({ items, activeIndex = -1, idPrefix = 'ch-cnt', bar
     const h = Math.max(it.forms > 0 ? 3 : 0, padT + plotH - yTop);
     const active = i === activeIndex;
     const showVal = n <= 12 && it.forms > 0;
-    const tip = `${it.tipTitle} | Forms: ${it.forms}`;
+    const tip = valueFmt ? `${it.tipTitle} | ${valueFmt(it.forms)}` : `${it.tipTitle} | Forms: ${it.forms}`;
     return `<g class="ch-slot ${active ? 'is-active' : ''}" data-idx="${i}" data-tip="${esc(tip)}">
       <rect x="${(padL + i * slotW).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent"/>
       <rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" class="ch-bar" data-fill="${active ? 'var(--teal)' : barColor}"/>
-      ${showVal ? `<text x="${cx.toFixed(1)}" y="${(yTop - 5).toFixed(1)}" text-anchor="middle" class="ch-val">${it.forms}</text>` : ''}
+      ${showVal ? `<text x="${cx.toFixed(1)}" y="${(yTop - 5).toFixed(1)}" text-anchor="middle" class="ch-val">${valueFmt ? esc(valueFmt(it.forms)) : it.forms}</text>` : ''}
       ${it.showTick ? `<text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" class="ch-ax">${esc(it.label)}</text>` : ''}
     </g>`;
   }).join('');
@@ -134,19 +135,38 @@ async function loadAndDraw(el) {
   const kpiDay = selRow ? selRow.dayForms : totals.dayForms;
   const kpiMonth = selRow ? selRow.monthForms : totals.monthForms;
   const kpiYear = selRow ? selRow.yearForms : totals.yearForms;
+  const showRev = !!data.includeRevenue;
+  const kpiDayInc = showRev ? (selRow ? (selRow.dayIncome || 0) : (totals.dayIncome || 0)) : 0;
+  const kpiMonthInc = showRev ? (selRow ? (selRow.monthIncome || 0) : (totals.monthIncome || 0)) : 0;
+  const kpiYearInc = showRev ? (selRow ? (selRow.yearIncome || 0) : (totals.yearIncome || 0)) : 0;
+  const kpiTotInc = showRev ? (selRow ? (selRow.totalIncome || 0) : (totals.totalIncome || 0)) : 0;
+  const dailyIncItems = showRev ? (data.dailyIncome || []).map((amt, i) => ({
+    label: String(i + 1),
+    showTick: i === 0 || (i + 1) % 5 === 0 || i === ((data.dailyIncome || []).length - 1),
+    tipTitle: fmtDate(`${month}-${String(i + 1).padStart(2, '0')}`),
+    forms: amt,
+  })) : [];
+  const monthlyIncItems = showRev ? (data.monthlyIncome || []).map((amt, i) => ({
+    label: MONTH_SHORT[i],
+    showTick: true,
+    tipTitle: `${MONTH_SHORT[i]} ${year}`,
+    forms: amt,
+  })) : [];
   const sharePct = selRow && totals.monthForms > 0 ? Math.round((selRow.monthForms / totals.monthForms) * 100) : 0;
 
   const cmpKey = cmpMode === 'day' ? 'dayForms' : 'monthForms';
   const cmpSorted = [...allRows].sort((a, b) => b[cmpKey] - a[cmpKey] || a.name.localeCompare(b.name));
   const cmpMax = Math.max(1, ...cmpSorted.map((r) => r[cmpKey]));
   const years = data.years || [year];
-  const scopeLabel = data.scope === 'all' ? 'அனைத்து பணியாளர்கள் (Admin Count View)' : 'உங்கள் Team பணியாளர்கள் (Manager Count View)';
+  const scopeLabel = showRev
+    ? 'அனைத்து Managers & Employees (Admin Revenue + Count View)'
+    : 'உங்கள் Team பணியாளர்கள் (Manager Count Only)';
 
   el.innerHTML = String(html`
     <div class="page-head wrap">
       <div>
-        <h1>Analytics <span class="ta">எண்ணிக்கை ஆய்வு (Count Only)</span></h1>
-        <p class="muted">${scopeLabel} · Customer details &amp; amount இங்கே காட்டப்படாது.</p>
+        <h1>Analytics <span class="ta">${showRev ? 'வருமானம் & எண்ணிக்கை ஆய்வு (Admin)' : 'எண்ணிக்கை ஆய்வு (Count Only)'}</span></h1>
+        <p class="muted">${scopeLabel}${showRev ? ' · Customer personal details மறைக்கப்பட்டுள்ளது.' : ' · Customer details & amount இங்கே காட்டப்படாது.'}</p>
       </div>
       <div class="row gap wrap">
         <label class="an-ctl"><span>தேதி</span><input type="date" id="an-date" value="${date}"></label>
@@ -159,8 +179,8 @@ async function loadAndDraw(el) {
 
     <div class="an-scope-bar">
       <div class="an-chips">
-        <button class="an-chip ${!activeName ? 'on' : ''}" data-emp="">📊 All (${totals.dayForms})</button>
-        ${allRows.map((r) => html`<button class="an-chip ${activeName && r.name.toLowerCase() === activeName.toLowerCase() ? 'on' : ''}" data-emp="${r.name}">${r.name} <small>${r.dayForms} இன்று</small></button>`)}
+        <button class="an-chip ${!activeName ? 'on' : ''}" data-emp="">📊 All (${totals.dayForms}${showRev ? ` · ${money(totals.dayIncome || 0)}` : ''})</button>
+        ${allRows.map((r) => html`<button class="an-chip ${activeName && r.name.toLowerCase() === activeName.toLowerCase() ? 'on' : ''}" data-emp="${r.name}">${r.name} <small>${r.dayForms} இன்று${showRev ? ` · ${money(r.dayIncome || 0)}` : ''}</small></button>`)}
       </div>
     </div>
 
@@ -170,18 +190,26 @@ async function loadAndDraw(el) {
           <span class="av lg">${initials(selRow.name)}</span>
           <div>
             <h2>${selRow.name} <span class="role-chip role-${selRow.role}">${ROLE_LABEL[selRow.role] || selRow.role}</span></h2>
-            <p class="muted">Individual Count Chart · ${month} மாத மொத்த Forms-ல் <b>${sharePct}%</b> பங்கு${selRow.username ? ` · @${selRow.username}` : ''}</p>
+            <p class="muted">${showRev ? 'Individual Revenue & Count Chart' : 'Individual Count Chart'} · ${month} மாத மொத்த Forms-ல் <b>${sharePct}%</b> பங்கு${selRow.username ? ` · @${selRow.username}` : ''}</p>
           </div>
         </div>
         <button class="btn" id="an-back-all">← Total Chart (அனைத்தும்)</button>
       </div>` : ''}
 
     <div class="kpis">
-      <div class="kpi"><span>Customers (Count)</span><b>${kpiCust}</b><small class="muted">${activeName || scopeLabel}</small></div>
-      <div class="kpi"><span>${fmtDate(date)} Forms</span><b>${kpiDay}</b></div>
-      <div class="kpi"><span>${month} Forms</span><b>${kpiMonth}</b></div>
-      <div class="kpi accent"><span>${year} Forms</span><b>${kpiYear}</b></div>
+      <div class="kpi"><span>Customers (Count)</span><b>${kpiCust}</b><small class="muted">${activeName || (showRev ? 'All Staff' : 'Team')}</small></div>
+      <div class="kpi"><span>${fmtDate(date)} Forms</span><b>${kpiDay}</b>${showRev ? html`<small class="good-t">${money(kpiDayInc)}</small>` : ''}</div>
+      <div class="kpi"><span>${month} Forms</span><b>${kpiMonth}</b>${showRev ? html`<small class="good-t">${money(kpiMonthInc)}</small>` : ''}</div>
+      <div class="kpi accent"><span>${year} Forms</span><b>${kpiYear}</b>${showRev ? html`<small class="good-t">${money(kpiYearInc)}</small>` : ''}</div>
     </div>
+
+    ${showRev ? html`
+      <div class="kpis mt">
+        <div class="kpi good"><span>இன்றைய Revenue (${fmtDate(date)})</span><b>${money(kpiDayInc)}</b></div>
+        <div class="kpi good"><span>மாத Revenue (${month})</span><b>${money(kpiMonthInc)}</b></div>
+        <div class="kpi good"><span>ஆண்டு Revenue (${year})</span><b>${money(kpiYearInc)}</b></div>
+        <div class="kpi accent"><span>மொத்த Revenue (All Time)</span><b>${money(kpiTotInc)}</b></div>
+      </div>` : ''}
 
     <div class="an-charts" id="an-charts">
       <section class="card an-chart-card">
@@ -201,9 +229,28 @@ async function loadAndDraw(el) {
       </section>
     </div>
 
+    ${showRev ? html`
+      <div class="an-charts mt" id="an-rev-charts">
+        <section class="card an-chart-card">
+          <h3>${icon('wallet')} ${activeName ? `${activeName} — Daily Income ₹ (${month})` : `Daily Income ₹ (${month})`}</h3>
+          <div class="ch-wrap" id="ch-daily-inc">
+            <div class="ch-tip" hidden></div>
+            ${renderCountChartSVG({ items: dailyIncItems, activeIndex: activeDayIdx, idPrefix: 'daily-income', barColor: 'var(--teal)', valueFmt: money })}
+          </div>
+        </section>
+
+        <section class="card an-chart-card">
+          <h3>${icon('wallet')} ${activeName ? `${activeName} — Monthly Income ₹ (${year})` : `Monthly Income ₹ (${year})`}</h3>
+          <div class="ch-wrap" id="ch-monthly-inc">
+            <div class="ch-tip" hidden></div>
+            ${renderCountChartSVG({ items: monthlyIncItems, activeIndex: activeMonthIdx, idPrefix: 'monthly-income', barColor: 'var(--good)', valueFmt: money })}
+          </div>
+        </section>
+      </div>` : ''}
+
     <section class="card mt">
       <div class="row between wrap gap mb">
-        <h3>${icon('users')} பணியாளர் வாரியாக — Counts Only</h3>
+        <h3>${icon('users')} ${showRev ? 'பணியாளர் வாரியாக — Forms & Revenue (₹)' : 'பணியாளர் வாரியாக — Counts Only'}</h3>
         <div class="seg" id="an-role">
           ${[['all', 'All'], ['employee', 'Employees'], ['manager', 'Managers'], ['admin', 'Admin']].map(([v, t]) => html`<button data-v="${v}" class="${roleFilter === v ? 'on' : ''}">${t}</button>`)}
         </div>
@@ -213,8 +260,11 @@ async function loadAndDraw(el) {
           <th>பணியாளர் / Employee</th>
           <th class="num">Customers</th>
           <th class="num">${fmtDate(date)}<br><small>Forms</small></th>
+          ${showRev ? html`<th class="num">${fmtDate(date)}<br><small>Income ₹</small></th>` : ''}
           <th class="num">${month}<br><small>Forms</small></th>
+          ${showRev ? html`<th class="num">${month}<br><small>Income ₹</small></th>` : ''}
           <th class="num">${year}<br><small>Forms</small></th>
+          ${showRev ? html`<th class="num">Total<br><small>Income ₹</small></th>` : ''}
           <th class="num">Total<br><small>Forms</small></th>
           <th>Month Share</th>
           <th></th>
@@ -230,8 +280,11 @@ async function loadAndDraw(el) {
               </button></td>
               <td class="num">${r.customers}</td>
               <td class="num"><b>${r.dayForms}</b></td>
+              ${showRev ? html`<td class="num good-t"><b>${money(r.dayIncome || 0)}</b></td>` : ''}
               <td class="num">${r.monthForms}</td>
+              ${showRev ? html`<td class="num good-t">${money(r.monthIncome || 0)}</td>` : ''}
               <td class="num">${r.yearForms}</td>
+              ${showRev ? html`<td class="num good-t"><b>${money(r.totalIncome || 0)}</b></td>` : ''}
               <td class="num"><b>${r.totalForms}</b></td>
               <td><div class="an-share"><div><i data-w="${pct}"></i></div><span>${pct}%</span></div></td>
               <td class="end"><button type="button" class="btn sm ${isOn ? 'primary' : ''}" data-emp="${r.name}">${isOn ? 'Selected' : 'Chart →'}</button></td>
@@ -242,8 +295,11 @@ async function loadAndDraw(el) {
           <td><b>மொத்தம் · Total (${visibleRows.length})</b></td>
           <td class="num"><b>${visibleRows.reduce((s, r) => s + r.customers, 0)}</b></td>
           <td class="num"><b>${visibleRows.reduce((s, r) => s + r.dayForms, 0)}</b></td>
+          ${showRev ? html`<td class="num good-t"><b>${money(visibleRows.reduce((s, r) => s + (r.dayIncome || 0), 0))}</b></td>` : ''}
           <td class="num"><b>${visibleRows.reduce((s, r) => s + r.monthForms, 0)}</b></td>
+          ${showRev ? html`<td class="num good-t"><b>${money(visibleRows.reduce((s, r) => s + (r.monthIncome || 0), 0))}</b></td>` : ''}
           <td class="num"><b>${visibleRows.reduce((s, r) => s + r.yearForms, 0)}</b></td>
+          ${showRev ? html`<td class="num good-t"><b>${money(visibleRows.reduce((s, r) => s + (r.totalIncome || 0), 0))}</b></td>` : ''}
           <td class="num"><b>${visibleRows.reduce((s, r) => s + r.totalForms, 0)}</b></td>
           <td colspan="2"></td>
         </tr></tfoot>
@@ -260,7 +316,7 @@ async function loadAndDraw(el) {
         return html`<button type="button" class="an-cmp-row ${isOn ? 'on' : ''}" data-emp="${r.name}">
           <span class="an-cmp-name">${r.name}</span>
           <div class="an-cmp-bar"><i data-w="${Math.round((r[cmpKey] / cmpMax) * 100)}"></i></div>
-          <b>${r[cmpKey]} forms</b><small>${r.customers} customers</small>
+          <b>${r[cmpKey]} forms</b><small>${showRev ? `${money(cmpMode === 'day' ? (r.dayIncome || 0) : (r.monthIncome || 0))} · ` : ''}${r.customers} customers</small>
         </button>`;
       }) : html`<p class="muted">—</p>`}
     </section>
@@ -295,12 +351,28 @@ async function loadAndDraw(el) {
     if (state.date.slice(0, 7) !== state.month) state.date = `${state.month}-01`;
     loadAndDraw(el);
   });
+  if (showRev) {
+    const di = $('#ch-daily-inc', el);
+    const mi = $('#ch-monthly-inc', el);
+    if (di) bindChartTooltips(di, (idx) => { state.date = `${month}-${String(idx + 1).padStart(2, '0')}`; loadAndDraw(el); });
+    if (mi) bindChartTooltips(mi, (idx) => {
+      state.month = `${year}-${String(idx + 1).padStart(2, '0')}`;
+      if (state.date.slice(0, 7) !== state.month) state.date = `${state.month}-01`;
+      loadAndDraw(el);
+    });
+  }
   $('#an-lb', el).onclick = () => go('leaderboard');
   $('#an-csv', el).onclick = async () => {
-    const csvRows = [['Employee', 'Role', 'Customers', `${date} Forms`, `${month} Forms`, `${year} Forms`, 'Total Forms']];
-    allRows.forEach((r) => csvRows.push([r.name, r.role, r.customers, r.dayForms, r.monthForms, r.yearForms, r.totalForms]));
-    csvRows.push(['TOTAL', '', totals.customers, totals.dayForms, totals.monthForms, totals.yearForms, totals.totalForms]);
-    if (await window.desk.saveText(`counts-analytics-${date}.csv`, toCSV(csvRows), 'csv')) toast('CSV சேமிக்கப்பட்டது');
+    const csvRows = showRev
+      ? [['Employee', 'Role', 'Customers', `${date} Forms`, `${date} Income`, `${month} Forms`, `${month} Income`, `${year} Forms`, `${year} Income`, 'Total Forms', 'Total Income']]
+      : [['Employee', 'Role', 'Customers', `${date} Forms`, `${month} Forms`, `${year} Forms`, 'Total Forms']];
+    allRows.forEach((r) => csvRows.push(showRev
+      ? [r.name, r.role, r.customers, r.dayForms, r.dayIncome || 0, r.monthForms, r.monthIncome || 0, r.yearForms, r.yearIncome || 0, r.totalForms, r.totalIncome || 0]
+      : [r.name, r.role, r.customers, r.dayForms, r.monthForms, r.yearForms, r.totalForms]));
+    csvRows.push(showRev
+      ? ['TOTAL', '', totals.customers, totals.dayForms, totals.dayIncome || 0, totals.monthForms, totals.monthIncome || 0, totals.yearForms, totals.yearIncome || 0, totals.totalForms, totals.totalIncome || 0]
+      : ['TOTAL', '', totals.customers, totals.dayForms, totals.monthForms, totals.yearForms, totals.totalForms]);
+    if (await window.desk.saveText(`${showRev ? 'revenue-analytics' : 'counts-analytics'}-${date}.csv`, toCSV(csvRows), 'csv')) toast('CSV சேமிக்கப்பட்டது');
   };
 }
 // Keep store import referenced cleanly for legacy exports

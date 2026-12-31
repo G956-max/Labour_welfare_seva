@@ -467,7 +467,25 @@ function createApp({ serveStatic = true } = {}) {
     const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
     return { start: toLocalISO(start), end: toLocalISO(end) };
   };
+  // Net application revenue (paise-safe integer rupees; respects payments & refunds).
+  const appRevenueOf = (a) => {
+    if (!a || typeof a !== 'object') return 0;
+    if (Array.isArray(a.payments) && a.payments.length > 0) {
+      let paid = 0;
+      let refunded = 0;
+      for (const p of a.payments) {
+        if (!p) continue;
+        const amt = Number(p.amount) || 0;
+        if (p.type === 'refund') refunded += amt;
+        else paid += amt;
+      }
+      return Math.round((paid - refunded) * 100) / 100;
+    }
+    if (a.paid !== '' && a.paid != null) return Math.max(0, Math.round((Number(a.paid) || 0) * 100) / 100);
+    return Math.max(0, Math.round((Number(a.fee) || 0) * 100) / 100);
+  };
   app.get('/api/leaderboard', A.requireAuth, h(async (req, res) => {
+    const includeRevenue = req.user.role === 'admin';
     const { start, end } = weekRange(typeof req.query.week === 'string' ? req.query.week : '');
     const r = await repo();
     const [allUsers, live] = await Promise.all([r.listUsers(), r.allLive()]);
@@ -481,6 +499,7 @@ function createApp({ serveStatic = true } = {}) {
         managerId: u.created_by || null,
         managerName: u.created_by_name || null,
         forms: 0,
+        ...(includeRevenue ? { income: 0 } : {}),
       };
       byId.set(u.id, rec);
     }
@@ -500,50 +519,63 @@ function createApp({ serveStatic = true } = {}) {
           unassignedByName.set(key, {
             id: null, name, role: 'employee', active: true, photo: null,
             managerId: null, managerName: null, forms: 0,
+            ...(includeRevenue ? { income: 0 } : {}),
           });
         }
         row = unassignedByName.get(key);
       }
       row.forms++;
+      if (includeRevenue) row.income = Math.round((row.income + appRevenueOf(a)) * 100) / 100;
     }
 
     const allStats = [...byId.values(), ...unassignedByName.values()];
     const employees = allStats
       .filter((u) => u.role === 'employee')
-      .sort((a, b) => (b.forms - a.forms) || a.name.localeCompare(b.name))
+      .sort((a, b) => (b.forms - a.forms) || (includeRevenue ? (b.income - a.income) : 0) || a.name.localeCompare(b.name))
       .map((u, i) => ({ ...u, rank: i + 1 }));
 
     const staffAll = allStats
-      .sort((a, b) => (b.forms - a.forms) || a.name.localeCompare(b.name))
+      .sort((a, b) => (b.forms - a.forms) || (includeRevenue ? (b.income - a.income) : 0) || a.name.localeCompare(b.name))
       .map((u, i) => ({ ...u, rank: i + 1 }));
 
     const teamMap = new Map();
     for (const u of allUsers.filter((x) => x.role === 'manager')) {
-      const own = byId.get(u.id) || { forms: 0 };
+      const own = byId.get(u.id) || { forms: 0, income: 0 };
       teamMap.set(u.id, {
         managerId: u.id, managerName: u.name, active: !!u.active, photo: u.photo || null, isDirectAdmin: false,
         ownForms: own.forms, empForms: 0, teamForms: own.forms,
+        ...(includeRevenue ? { ownIncome: own.income || 0, empIncome: 0, teamIncome: own.income || 0 } : {}),
         members: [],
       });
     }
     const directMembers = [];
     for (const e of employees) {
+      const memberItem = {
+        id: e.id, name: e.name, active: e.active, photo: e.photo, forms: e.forms,
+        ...(includeRevenue ? { income: e.income } : {}),
+      };
       const mgr = e.managerId ? usersById.get(e.managerId) : null;
       if (mgr && mgr.role === 'manager' && teamMap.has(mgr.id)) {
         const t = teamMap.get(mgr.id);
-        t.members.push({ id: e.id, name: e.name, active: e.active, photo: e.photo, forms: e.forms });
+        t.members.push(memberItem);
         t.empForms += e.forms;
         t.teamForms += e.forms;
+        if (includeRevenue) {
+          t.empIncome = Math.round((t.empIncome + e.income) * 100) / 100;
+          t.teamIncome = Math.round((t.teamIncome + e.income) * 100) / 100;
+        }
       } else {
-        directMembers.push({ id: e.id, name: e.name, active: e.active, photo: e.photo, forms: e.forms });
+        directMembers.push(memberItem);
       }
     }
     const teams = [...teamMap.values()];
     if (directMembers.length) {
       const empForms = directMembers.reduce((s, m) => s + m.forms, 0);
+      const empIncome = includeRevenue ? Math.round(directMembers.reduce((s, m) => s + (m.income || 0), 0) * 100) / 100 : 0;
       teams.push({
         managerId: 'direct-admin', managerName: 'Admin Direct Team', active: true, photo: null, isDirectAdmin: true,
         ownForms: 0, empForms, teamForms: empForms,
+        ...(includeRevenue ? { ownIncome: 0, empIncome, teamIncome: empIncome } : {}),
         members: directMembers,
       });
     }
@@ -552,10 +584,13 @@ function createApp({ serveStatic = true } = {}) {
     teams.forEach((t, i) => { t.rank = i + 1; });
 
     const totalForms = allStats.reduce((s, u) => s + u.forms, 0);
+    const totalIncome = includeRevenue ? Math.round(allStats.reduce((s, u) => s + (u.income || 0), 0) * 100) / 100 : undefined;
     res.json({
       weekStart: start,
       weekEnd: end,
+      includeRevenue,
       totalForms,
+      ...(includeRevenue ? { totalIncome } : {}),
       topEmployee: employees.find((e) => e.forms > 0) || null,
       topTeam: teams.find((t) => t.teamForms > 0) || null,
       employees,
@@ -564,8 +599,9 @@ function createApp({ serveStatic = true } = {}) {
     });
   }));
 
-  // ---------- count-only analytics (ZERO customer details, ZERO amounts) ----------
+  // ---------- analytics (Admin sees revenue + counts; Manager sees form counts ONLY) ----------
   app.get('/api/counts', A.requireAuth, h(async (req, res) => {
+    const includeRevenue = req.user.role === 'admin';
     const refDate = toLocalISO(parseLocalISO(typeof req.query.date === 'string' ? req.query.date : ''));
     const refMonth = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : refDate.slice(0, 7);
     const refYear = typeof req.query.year === 'string' && /^\d{4}$/.test(req.query.year) ? req.query.year : refMonth.slice(0, 4);
@@ -585,10 +621,13 @@ function createApp({ serveStatic = true } = {}) {
         id: u.id, name: u.name, username: u.username, role: u.role, active: !!u.active,
         photo: u.photo || null, managerName: u.created_by_name || null,
         customers: 0, dayForms: 0, monthForms: 0, yearForms: 0, totalForms: 0,
+        ...(includeRevenue ? { dayIncome: 0, monthIncome: 0, yearIncome: 0, totalIncome: 0 } : {}),
       });
     }
     const daily = Array(daysInMonth).fill(0);
     const monthly = Array(12).fill(0);
+    const dailyIncome = includeRevenue ? Array(daysInMonth).fill(0) : null;
+    const monthlyIncome = includeRevenue ? Array(12).fill(0) : null;
     const years = new Set([String(new Date().getFullYear()), refYear]);
 
     const matchEmp = (ownerId) => {
@@ -605,22 +644,39 @@ function createApp({ serveStatic = true } = {}) {
         if (byUid.has(ownerId)) byUid.get(ownerId).customers++;
       } else if (row.coll === 'applications') {
         const d = toLocalISO(parseLocalISO(row.data.createdAt));
+        const rev = includeRevenue ? appRevenueOf(row.data) : 0;
         if (/^\d{4}$/.test(d.slice(0, 4))) years.add(d.slice(0, 4));
         if (byUid.has(ownerId)) {
           const rec = byUid.get(ownerId);
           rec.totalForms++;
-          if (d === refDate) rec.dayForms++;
-          if (d.slice(0, 7) === refMonth) rec.monthForms++;
-          if (d.slice(0, 4) === refYear) rec.yearForms++;
+          if (includeRevenue) rec.totalIncome = Math.round((rec.totalIncome + rev) * 100) / 100;
+          if (d === refDate) {
+            rec.dayForms++;
+            if (includeRevenue) rec.dayIncome = Math.round((rec.dayIncome + rev) * 100) / 100;
+          }
+          if (d.slice(0, 7) === refMonth) {
+            rec.monthForms++;
+            if (includeRevenue) rec.monthIncome = Math.round((rec.monthIncome + rev) * 100) / 100;
+          }
+          if (d.slice(0, 4) === refYear) {
+            rec.yearForms++;
+            if (includeRevenue) rec.yearIncome = Math.round((rec.yearIncome + rev) * 100) / 100;
+          }
         }
         if (matchEmp(ownerId)) {
           if (d.slice(0, 7) === refMonth) {
             const idx = Number(d.slice(8, 10)) - 1;
-            if (idx >= 0 && idx < daysInMonth) daily[idx]++;
+            if (idx >= 0 && idx < daysInMonth) {
+              daily[idx]++;
+              if (dailyIncome) dailyIncome[idx] = Math.round((dailyIncome[idx] + rev) * 100) / 100;
+            }
           }
           if (d.slice(0, 4) === refYear) {
             const mIdx = Number(d.slice(5, 7)) - 1;
-            if (mIdx >= 0 && mIdx < 12) monthly[mIdx]++;
+            if (mIdx >= 0 && mIdx < 12) {
+              monthly[mIdx]++;
+              if (monthlyIncome) monthlyIncome[mIdx] = Math.round((monthlyIncome[mIdx] + rev) * 100) / 100;
+            }
           }
         }
       }
@@ -634,18 +690,29 @@ function createApp({ serveStatic = true } = {}) {
       monthForms: t.monthForms + x.monthForms,
       yearForms: t.yearForms + x.yearForms,
       totalForms: t.totalForms + x.totalForms,
-    }), { customers: 0, dayForms: 0, monthForms: 0, yearForms: 0, totalForms: 0 });
+      ...(includeRevenue ? {
+        dayIncome: Math.round((t.dayIncome + x.dayIncome) * 100) / 100,
+        monthIncome: Math.round((t.monthIncome + x.monthIncome) * 100) / 100,
+        yearIncome: Math.round((t.yearIncome + x.yearIncome) * 100) / 100,
+        totalIncome: Math.round((t.totalIncome + x.totalIncome) * 100) / 100,
+      } : {}),
+    }), {
+      customers: 0, dayForms: 0, monthForms: 0, yearForms: 0, totalForms: 0,
+      ...(includeRevenue ? { dayIncome: 0, monthIncome: 0, yearIncome: 0, totalIncome: 0 } : {}),
+    });
     res.json({
       date: refDate,
       month: refMonth,
       year: refYear,
       years: [...years].sort().reverse(),
+      includeRevenue,
       scope: req.user.role === 'admin' ? 'all' : (req.user.role === 'manager' ? 'team' : 'self'),
       employee: empFilter ? req.query.employee.trim() : null,
       totals,
       rows,
       daily,
       monthly,
+      ...(includeRevenue ? { dailyIncome, monthlyIncome } : {}),
     });
   }));
 

@@ -994,6 +994,26 @@ def _week_bounds(ref_iso: str | None) -> tuple[str, str]:
     return start.isoformat(), end.isoformat()
 
 
+def _app_revenue_decimal(app_data: dict[str, Any]) -> Decimal:
+    """Net application revenue using Decimal arithmetic (respects payments & refunds)."""
+    payments = app_data.get("payments")
+    if isinstance(payments, list) and payments:
+        paid = Decimal("0.00")
+        refunded = Decimal("0.00")
+        for p in payments:
+            if not isinstance(p, dict):
+                continue
+            amt = _safe_money(p.get("amount"))
+            if p.get("type") == "refund":
+                refunded += amt
+            else:
+                paid += amt
+        return (paid - refunded).quantize(Decimal("0.01"))
+    if app_data.get("paid") not in (None, ""):
+        return max(Decimal("0.00"), _safe_money(app_data.get("paid")))
+    return max(Decimal("0.00"), _safe_money(app_data.get("fee")))
+
+
 def compute_counts(
     db: Session,
     actor_role: str,
@@ -1004,9 +1024,10 @@ def compute_counts(
     year_ref: str | None = None,
     employee_filter: str | None = None,
 ) -> dict[str, Any]:
-    """Count-only summary (ZERO customer personal details, ZERO monetary amounts)."""
+    """Admin sees counts + revenue aggregates; Manager/Employee see counts ONLY."""
     import calendar
 
+    include_revenue = actor_role == "admin"
     ref_date = _local_date(date_ref)
     ref_month = (
         month_ref if (month_ref and re.fullmatch(r"\d{4}-\d{2}", month_ref)) else ref_date[:7]
@@ -1024,7 +1045,7 @@ def compute_counts(
     for u in users:
         if scope_ids is not None and u.id not in scope_ids:
             continue
-        by_uid[u.id] = {
+        rec: dict[str, Any] = {
             "id": u.id,
             "name": u.name,
             "username": u.username,
@@ -1038,9 +1059,17 @@ def compute_counts(
             "yearForms": 0,
             "totalForms": 0,
         }
+        if include_revenue:
+            rec["dayIncome"] = Decimal("0.00")
+            rec["monthIncome"] = Decimal("0.00")
+            rec["yearIncome"] = Decimal("0.00")
+            rec["totalIncome"] = Decimal("0.00")
+        by_uid[u.id] = rec
 
     daily_counts = [0] * days_in_month
     monthly_counts = [0] * 12
+    daily_inc = [Decimal("0.00")] * days_in_month if include_revenue else None
+    monthly_inc = [Decimal("0.00")] * 12 if include_revenue else None
     emp_filter_lc = (employee_filter or "").strip().lower()
     available_years = {str(date.today().year), ref_year}
 
@@ -1073,43 +1102,67 @@ def compute_counts(
                 by_uid[owner_id]["customers"] += 1
         elif row.coll == "applications":
             d = _local_date(data.get("createdAt"))
+            rev = _app_revenue_decimal(data) if include_revenue else Decimal("0.00")
             if re.fullmatch(r"\d{4}", d[:4]):
                 available_years.add(d[:4])
             if owner_id in by_uid:
                 rec = by_uid[owner_id]
                 rec["totalForms"] += 1
+                if include_revenue:
+                    rec["totalIncome"] += rev
                 if d == ref_date:
                     rec["dayForms"] += 1
+                    if include_revenue:
+                        rec["dayIncome"] += rev
                 if d[:7] == ref_month:
                     rec["monthForms"] += 1
+                    if include_revenue:
+                        rec["monthIncome"] += rev
                 if d[:4] == ref_year:
                     rec["yearForms"] += 1
+                    if include_revenue:
+                        rec["yearIncome"] += rev
             if _matches_emp(owner_id):
                 if d[:7] == ref_month:
                     idx = int(d[8:10]) - 1
                     if 0 <= idx < days_in_month:
                         daily_counts[idx] += 1
+                        if daily_inc is not None:
+                            daily_inc[idx] += rev
                 if d[:4] == ref_year:
                     m_idx = int(d[5:7]) - 1
                     if 0 <= m_idx < 12:
                         monthly_counts[m_idx] += 1
+                        if monthly_inc is not None:
+                            monthly_inc[m_idx] += rev
 
     staff_rows = sorted(
         by_uid.values(),
         key=lambda x: (-x["dayForms"], -x["monthForms"], -x["totalForms"], x["name"].lower()),
     )
-    totals = {
+    totals: dict[str, Any] = {
         "customers": sum(r["customers"] for r in staff_rows),
         "dayForms": sum(r["dayForms"] for r in staff_rows),
         "monthForms": sum(r["monthForms"] for r in staff_rows),
         "yearForms": sum(r["yearForms"] for r in staff_rows),
         "totalForms": sum(r["totalForms"] for r in staff_rows),
     }
-    return {
+    if include_revenue:
+        totals["dayIncome"] = float(sum((r["dayIncome"] for r in staff_rows), Decimal("0.00")))
+        totals["monthIncome"] = float(sum((r["monthIncome"] for r in staff_rows), Decimal("0.00")))
+        totals["yearIncome"] = float(sum((r["yearIncome"] for r in staff_rows), Decimal("0.00")))
+        totals["totalIncome"] = float(sum((r["totalIncome"] for r in staff_rows), Decimal("0.00")))
+        for r in staff_rows:
+            r["dayIncome"] = float(r["dayIncome"])
+            r["monthIncome"] = float(r["monthIncome"])
+            r["yearIncome"] = float(r["yearIncome"])
+            r["totalIncome"] = float(r["totalIncome"])
+    payload: dict[str, Any] = {
         "date": ref_date,
         "month": ref_month,
         "year": ref_year,
         "years": sorted(available_years, reverse=True),
+        "includeRevenue": include_revenue,
         "scope": "all"
         if actor_role == "admin"
         else ("team" if actor_role == "manager" else "self"),
@@ -1119,10 +1172,16 @@ def compute_counts(
         "daily": daily_counts,
         "monthly": monthly_counts,
     }
+    if include_revenue and daily_inc is not None and monthly_inc is not None:
+        payload["dailyIncome"] = [float(x) for x in daily_inc]
+        payload["monthlyIncome"] = [float(x) for x in monthly_inc]
+    return payload
 
 
-def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, Any]:
-    """Count-only weekly leaderboard (ranked strictly by forms count; ZERO amounts exposed)."""
+def compute_leaderboard(
+    db: Session, week_ref: str | None = None, *, include_revenue: bool = False
+) -> dict[str, Any]:
+    """Weekly leaderboard (Admin sees weekly revenue + counts; Manager/Employee counts ONLY)."""
     start, end = _week_bounds(week_ref)
     users = db.execute(select(User)).scalars().all()
     users_by_id = {u.id: u for u in users}
@@ -1131,7 +1190,7 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
     by_id: dict[str, dict[str, Any]] = {}
     unassigned_by_name: dict[str, dict[str, Any]] = {}
     for u in users:
-        rec = {
+        rec: dict[str, Any] = {
             "id": u.id,
             "name": u.name,
             "role": u.role,
@@ -1141,6 +1200,8 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
             "managerName": names_by_id.get(u.created_by) if u.created_by else None,
             "forms": 0,
         }
+        if include_revenue:
+            rec["income"] = Decimal("0.00")
         by_id[u.id] = rec
 
     app_rows = db.execute(
@@ -1174,11 +1235,17 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
                     "managerId": None,
                     "managerName": None,
                     "forms": 0,
+                    **({"income": Decimal("0.00")} if include_revenue else {}),
                 }
             entry = unassigned_by_name[key]
         entry["forms"] += 1
+        if include_revenue:
+            entry["income"] += _app_revenue_decimal(app_data)
 
     all_stats = [*by_id.values(), *unassigned_by_name.values()]
+    if include_revenue:
+        for s in all_stats:
+            s["income"] = float(s["income"])
     employees = sorted(
         [s for s in all_stats if s["role"] == "employee"],
         key=lambda x: (-x["forms"], x["name"].lower()),
@@ -1197,7 +1264,8 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
     for u in users:
         if u.role != "manager":
             continue
-        own = by_id.get(u.id, {"forms": 0})
+        own = by_id.get(u.id, {"forms": 0, "income": 0.0})
+        own_inc = float(own.get("income", 0.0)) if include_revenue else 0.0
         team_map[u.id] = {
             "managerId": u.id,
             "managerName": u.name,
@@ -1207,30 +1275,43 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
             "ownForms": own["forms"],
             "empForms": 0,
             "teamForms": own["forms"],
+            **(
+                {"ownIncome": own_inc, "empIncome": 0.0, "teamIncome": own_inc}
+                if include_revenue
+                else {}
+            ),
             "members": [],
         }
 
     direct_members: list[dict[str, Any]] = []
     for emp in employees:
         mgr = users_by_id.get(emp["managerId"]) if emp["managerId"] else None
-        member_summary = {
+        member_summary: dict[str, Any] = {
             "id": emp["id"],
             "name": emp["name"],
             "active": emp["active"],
             "photo": emp["photo"],
             "forms": emp["forms"],
         }
+        if include_revenue:
+            member_summary["income"] = emp["income"]
         if mgr and mgr.role == "manager" and mgr.id in team_map:
             team = team_map[mgr.id]
             team["members"].append(member_summary)
             team["empForms"] += emp["forms"]
             team["teamForms"] += emp["forms"]
+            if include_revenue:
+                team["empIncome"] = round(team["empIncome"] + emp["income"], 2)
+                team["teamIncome"] = round(team["teamIncome"] + emp["income"], 2)
         else:
             direct_members.append(member_summary)
 
     teams = list(team_map.values())
     if direct_members:
         emp_forms = sum(m["forms"] for m in direct_members)
+        emp_inc = (
+            round(sum(m.get("income", 0.0) for m in direct_members), 2) if include_revenue else 0.0
+        )
         teams.append(
             {
                 "managerId": "direct-admin",
@@ -1241,6 +1322,11 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
                 "ownForms": 0,
                 "empForms": emp_forms,
                 "teamForms": emp_forms,
+                **(
+                    {"ownIncome": 0.0, "empIncome": emp_inc, "teamIncome": emp_inc}
+                    if include_revenue
+                    else {}
+                ),
                 "members": direct_members,
             }
         )
@@ -1251,9 +1337,10 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
     for idx, team in enumerate(teams, start=1):
         team["rank"] = idx
 
-    return {
+    out: dict[str, Any] = {
         "weekStart": start,
         "weekEnd": end,
+        "includeRevenue": include_revenue,
         "totalForms": sum(s["forms"] for s in all_stats),
         "topEmployee": next((e for e in employees if e["forms"] > 0), None),
         "topTeam": next((t for t in teams if t["teamForms"] > 0), None),
@@ -1261,6 +1348,9 @@ def compute_leaderboard(db: Session, week_ref: str | None = None) -> dict[str, A
         "staffAll": staff_all,
         "teams": teams,
     }
+    if include_revenue:
+        out["totalIncome"] = round(sum(s.get("income", 0.0) for s in all_stats), 2)
+    return out
 
 
 # ---------- backup / restore ----------

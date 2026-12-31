@@ -1,5 +1,5 @@
-// Weekly Leaderboard: STRICTLY count-based ranking (ZERO amounts shown anywhere).
-import { $, $$, html, fmtDate, todayISO, parseDate, toISO, initials, applyInlineMetrics } from '../util.js';
+// Weekly Leaderboard: Admin sees weekly revenue + forms count; Manager & Employee see forms count ONLY.
+import { $, $$, html, fmtDate, money, todayISO, parseDate, toISO, initials, applyInlineMetrics } from '../util.js';
 import { can } from '../store.js';
 import { icon, emptyState } from '../ui.js';
 import { go } from '../nav.js';
@@ -30,7 +30,8 @@ export async function render(el) {
     return;
   }
 
-  const { weekStart, weekEnd, totalForms, employees, staffAll, teams, topEmployee, topTeam } = data;
+  const { weekStart, weekEnd, totalForms, totalIncome, includeRevenue, employees, staffAll, teams, topEmployee, topTeam } = data;
+  const showRev = !!includeRevenue;
   const isThisWeek = weekStart <= todayISO() && todayISO() <= weekEnd;
   const list = showAllRoles ? staffAll : employees;
   const maxEmpForms = Math.max(1, ...list.map((r) => r.forms));
@@ -43,7 +44,7 @@ export async function render(el) {
     <div class="page-head wrap">
       <div>
         <h1>Leaderboard <span class="ta">வாராந்திர தரவரிசை</span></h1>
-        <p class="muted">${fmtDate(weekStart)} – ${fmtDate(weekEnd)}${isThisWeek ? ' · இந்த வாரம்' : ''} · அதிக Forms நிரப்பிய Employee &amp; Manager Team (Count மட்டுமே)</p>
+        <p class="muted">${fmtDate(weekStart)} – ${fmtDate(weekEnd)}${isThisWeek ? ' · இந்த வாரம்' : ''} · அதிக Forms நிரப்பிய Employee &amp; Manager Team (${showRev ? 'Revenue & Count — Admin View' : 'Count மட்டுமே'})</p>
       </div>
       <div class="row gap wrap">
         <button class="btn sm" id="lb-prev">← முந்தைய வாரம்</button>
@@ -55,8 +56,9 @@ export async function render(el) {
 
     <div class="kpis">
       <div class="kpi"><span>வார மொத்த Forms</span><b>${totalForms}</b><small class="muted">${fmtDate(weekStart)} – ${fmtDate(weekEnd)}</small></div>
-      <div class="kpi lb-kpi-gold"><span>🏆 Top Employee (வாரம்)</span><b>${topEmployee ? topEmployee.name : '—'}</b><small class="muted">${topEmployee ? `${topEmployee.forms} forms` : 'இன்னும் பதிவு இல்லை'}</small></div>
-      <div class="kpi accent"><span>👑 Top Manager Team</span><b>${topTeam ? topTeam.managerName : '—'}</b><small class="muted">${topTeam ? `${topTeam.teamForms} team forms` : 'இன்னும் பதிவு இல்லை'}</small></div>
+      ${showRev ? html`<div class="kpi good"><span>வார மொத்த Revenue</span><b>${money(totalIncome || 0)}</b><small class="muted">Admin View</small></div>` : ''}
+      <div class="kpi lb-kpi-gold"><span>🏆 Top Employee (வாரம்)</span><b>${topEmployee ? topEmployee.name : '—'}</b><small class="muted">${topEmployee ? `${topEmployee.forms} forms${showRev ? ` · ${money(topEmployee.income || 0)}` : ''}` : 'இன்னும் பதிவு இல்லை'}</small></div>
+      <div class="kpi accent"><span>👑 Top Manager Team</span><b>${topTeam ? topTeam.managerName : '—'}</b><small class="muted">${topTeam ? `${topTeam.teamForms} team forms${showRev ? ` · ${money(topTeam.teamIncome || 0)}` : ''}` : 'இன்னும் பதிவு இல்லை'}</small></div>
     </div>
 
     ${podium.length ? html`
@@ -67,20 +69,20 @@ export async function render(el) {
             ${av(p, 'lg')}
             <b>${p.name}</b>
             <small class="muted">${p.managerName ? `Team: ${p.managerName}` : p.role.toUpperCase()}</small>
-            <strong class="lb-pod-amt">${p.forms} forms</strong>
+            <strong class="lb-pod-amt">${p.forms} forms${showRev ? ` · ${money(p.income || 0)}` : ''}</strong>
           </div>`)}
       </section>` : ''}
 
     <section class="card">
       <div class="row between wrap gap mb">
-        <h3>${icon('chart')} வாராந்திர பணியாளர் தரவரிசை · Employee Leaderboard (Count Only)</h3>
+        <h3>${icon('chart')} வாராந்திர பணியாளர் தரவரிசை · Employee Leaderboard (${showRev ? 'Forms & Revenue' : 'Count Only'})</h3>
         <div class="seg" id="lb-scope">
           <button data-v="emp" class="${!showAllRoles ? 'on' : ''}">Employees (${employees.length})</button>
           <button data-v="all" class="${showAllRoles ? 'on' : ''}">All Staff (${staffAll.length})</button>
         </div>
       </div>
       ${list.length ? html`<div class="tbl-scroll"><table class="grid">
-        <thead><tr><th class="lb-rk">Rank</th><th>பணியாளர்</th><th>Manager / Team</th><th class="num">Forms Count</th><th>Progress</th></tr></thead>
+        <thead><tr><th class="lb-rk">Rank</th><th>பணியாளர்</th><th>Manager / Team</th><th class="num">Forms Count</th>${showRev ? html`<th class="num">Income ₹</th>` : ''}<th>Progress</th></tr></thead>
         <tbody>
           ${list.map((r) => html`<tr class="${r.rank === 1 && r.forms > 0 ? 'lb-top-row' : ''} ${r.id && r.id === meId ? 'an-row-on' : ''} ${r.active ? '' : 'inactive'}">
             <td class="lb-rk"><b>${medal(r.rank)}</b></td>
@@ -91,6 +93,7 @@ export async function render(el) {
             </div></div></td>
             <td class="muted">${r.managerName || '—'}</td>
             <td class="num"><b>${r.forms}</b></td>
+            ${showRev ? html`<td class="num good-t"><b>${money(r.income || 0)}</b></td>` : ''}
             <td><div class="an-share"><div><i class="${r.rank === 1 && r.forms > 0 ? 'lb-bar-gold' : ''}" data-w="${r.forms > 0 ? Math.round((r.forms / maxEmpForms) * 100) : 0}"></i></div><span>${totalForms > 0 ? Math.round((r.forms / totalForms) * 100) : 0}%</span></div></td>
           </tr>`)}
         </tbody>
@@ -100,8 +103,8 @@ export async function render(el) {
     <section class="card mt">
       <div class="row between wrap gap mb">
         <div>
-          <h3>${icon('users')} Manager Team Leaderboard · டீம் வாரியான Forms Count</h3>
-          <small class="muted">ஒவ்வொரு Manager-க்கு கீழ் உள்ள Employees + Manager சேர்ந்து இந்த வாரம் நிரப்பிய மொத்த Forms எண்ணிக்கை.</small>
+          <h3>${icon('users')} Manager Team Leaderboard · டீம் வாரியான ${showRev ? 'Revenue & Forms' : 'Forms Count'}</h3>
+          <small class="muted">ஒவ்வொரு Manager-க்கு கீழ் உள்ள Employees + Manager சேர்ந்து இந்த வாரம் நிரப்பிய மொத்த ${showRev ? 'Forms & வருமானம் (Admin View).' : 'Forms எண்ணிக்கை.'}</small>
         </div>
       </div>
       ${teams.length ? html`<div class="lb-teams">
@@ -113,12 +116,12 @@ export async function render(el) {
                 ${av({ name: t.managerName, photo: t.photo })}
                 <div>
                   <b>${canDrill && !t.isDirectAdmin ? html`<a href="#" class="u-name-link" data-emp="${t.managerName}">${t.managerName}</a>` : t.managerName}${t.managerId === meId ? html` <small class="muted">(உங்கள் team)</small>` : ''}</b>
-                  <small class="muted">${t.members.length} employees${!t.isDirectAdmin ? ` · Manager own: ${t.ownForms} forms` : ''}</small>
+                  <small class="muted">${t.members.length} employees${!t.isDirectAdmin ? ` · Manager own: ${t.ownForms} forms${showRev ? ` (${money(t.ownIncome || 0)})` : ''}` : ''}</small>
                 </div>
               </div>
               <div class="lb-team-tot">
-                <strong>${t.teamForms}</strong>
-                <small class="muted">total forms</small>
+                <strong>${showRev ? money(t.teamIncome || 0) : t.teamForms}</strong>
+                <small class="muted">${showRev ? `${t.teamForms} team forms` : 'total forms'}</small>
               </div>
             </div>
             <div class="lb-team-bar"><i data-w="${t.teamForms > 0 ? Math.round((t.teamForms / maxTeamForms) * 100) : 0}"></i></div>
@@ -126,7 +129,7 @@ export async function render(el) {
               ${t.members.map((m, idx) => html`
                 <div class="lb-mem">
                   <span>${idx + 1}. ${canDrill ? html`<a href="#" data-emp="${m.name}">${m.name}</a>` : m.name}</span>
-                  <span><b>${m.forms}</b> forms</span>
+                  <span><b>${m.forms}</b> forms${showRev ? html` · <b class="good-t">${money(m.income || 0)}</b>` : ''}</span>
                 </div>`)}
             </div>` : html`<small class="muted block mt-sm">இந்த Manager-க்கு கீழ் இன்னும் Employees சேர்க்கப்படவில்லை.</small>`}
           </div>`)}

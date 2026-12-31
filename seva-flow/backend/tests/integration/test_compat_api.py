@@ -415,6 +415,7 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
         assert tc.get("/api/lookup-aadhaar?aadhaar=712345678901").json()["found"] is False
         m1_counts = tc.get("/api/counts").json()
         assert m1_counts["scope"] == "team"
+        assert m1_counts["includeRevenue"] is False
         assert m1_counts["totals"]["customers"] == 2
         assert m1_counts["totals"]["totalForms"] == 1
         assert "income" not in str(m1_counts).lower()
@@ -438,10 +439,11 @@ def test_full_connected_auth_users_sync_qr_leaderboard_flow(isolated_db_url: str
         assert {c["id"] for c in admin_backup["customers"]} == {"c1"}
         admin_counts = tc.get("/api/counts").json()
         assert admin_counts["scope"] == "all"
+        assert admin_counts["includeRevenue"] is True
         assert admin_counts["totals"]["customers"] == 3
         assert admin_counts["totals"]["totalForms"] == 1
-        assert "income" not in str(admin_counts).lower()
-        assert "amount" not in str(admin_counts).lower()
+        assert "totalIncome" in admin_counts["totals"]
+        assert "dailyIncome" in admin_counts and "monthlyIncome" in admin_counts
         assert "EmpCust" not in str(admin_counts)
         assert "MgrCust" not in str(admin_counts)
         assert (

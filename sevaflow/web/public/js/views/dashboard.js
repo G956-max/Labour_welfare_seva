@@ -1,8 +1,7 @@
 // Dashboard:
 // - Employee sees OWN customers, OWN applications, and OWN amounts.
-// - Manager sees OWN team COUNTS ONLY (zero other users' customer details or amounts).
-// - Admin sees ALL staff COUNTS ONLY (zero other users' customer details or amounts).
-// - Weekly Top Performers is count-only for ALL roles.
+// - Manager sees OWN team FORM COUNTS ONLY (zero revenue/amounts).
+// - Admin sees ALL Managers & Employees revenue + form counts (customer personal details remain hidden).
 import { $, $$, html, fmtDate, money, todayISO, localDateOf } from '../util.js';
 import { store, STATUSES, STATUS_TA, statusCounts, computeReminders, getCustomer, academicYear, ayLabel, queueList, can, role } from '../store.js';
 import { icon, pill } from '../ui.js';
@@ -60,8 +59,8 @@ export function render(el) {
     ${showCounts ? html`
       <section class="card mb" id="dash-staff-box">
         <div class="row between wrap gap mb">
-          <h3>${icon('users')} ${r === 'admin' ? 'இன்றைய பணியாளர் Forms Count' : 'என் Team Forms Count'} <small class="muted">${fmtDate(today)} · Details &amp; Amount Hidden</small></h3>
-          <button class="btn sm primary" id="to-analytics">${icon('chart')} Count Charts →</button>
+          <h3>${icon('users')} ${r === 'admin' ? 'இன்றைய பணியாளர் Revenue & Forms' : 'என் Team Forms Count'} <small class="muted">${fmtDate(today)} · ${r === 'admin' ? 'Admin Revenue View' : 'Details & Amount Hidden'}</small></h3>
+          <button class="btn sm primary" id="to-analytics">${icon('chart')} ${r === 'admin' ? 'Revenue Charts →' : 'Count Charts →'}</button>
         </div>
         <div id="dash-staff-grid"><p class="muted">ஏற்றுகிறது…</p></div>
       </section>` : ''}
@@ -88,13 +87,20 @@ export function render(el) {
 
   if (showCounts && window.desk.getCounts) {
     window.desk.getCounts({ date: today, month: today.slice(0, 7), year: today.slice(0, 4) }).then((cs) => {
+      const showRev = !!cs.includeRevenue;
       const kpis = $('#dash-cnt-kpis', el);
       if (kpis) {
-        kpis.innerHTML = String(html`
-          <div class="kpi"><span>${r === 'admin' ? 'இன்றைய Forms (மொத்தம்)' : 'இன்றைய Forms (Team)'}</span><b>${cs.totals.dayForms}</b></div>
-          <div class="kpi"><span>இந்த மாத Forms</span><b>${cs.totals.monthForms}</b></div>
-          <div class="kpi"><span>மொத்த Customers (Count)</span><b>${cs.totals.customers}</b></div>
-          <div class="kpi accent"><span>மொத்த Forms (Count)</span><b>${cs.totals.totalForms}</b></div>`);
+        kpis.innerHTML = showRev
+          ? String(html`
+            <div class="kpi good"><span>இன்றைய Revenue (${cs.totals.dayForms} forms)</span><b>${money(cs.totals.dayIncome || 0)}</b></div>
+            <div class="kpi good"><span>இந்த மாத Revenue (${cs.totals.monthForms} forms)</span><b>${money(cs.totals.monthIncome || 0)}</b></div>
+            <div class="kpi"><span>ஆண்டு Revenue (${cs.totals.yearForms} forms)</span><b>${money(cs.totals.yearIncome || 0)}</b></div>
+            <div class="kpi accent"><span>மொத்த Revenue (${cs.totals.totalForms} forms)</span><b>${money(cs.totals.totalIncome || 0)}</b></div>`)
+          : String(html`
+            <div class="kpi"><span>இன்றைய Forms (Team)</span><b>${cs.totals.dayForms}</b></div>
+            <div class="kpi"><span>இந்த மாத Forms</span><b>${cs.totals.monthForms}</b></div>
+            <div class="kpi"><span>மொத்த Customers (Count)</span><b>${cs.totals.customers}</b></div>
+            <div class="kpi accent"><span>மொத்த Forms (Count)</span><b>${cs.totals.totalForms}</b></div>`);
       }
       const grid = $('#dash-staff-grid', el);
       if (!grid) return;
@@ -102,8 +108,8 @@ export function render(el) {
         ? String(html`<div class="dash-staff-grid">
             ${cs.rows.map((st) => html`<button type="button" class="dash-staff-card" data-emp="${st.name}">
               <b>${st.name}</b>
-              <div class="ds-nums"><span><em>${st.dayForms}</em> forms இன்று</span><strong>${st.customers} customers</strong></div>
-              <small class="muted">இந்த மாதம்: ${st.monthForms} forms · மொத்தம்: ${st.totalForms}</small>
+              <div class="ds-nums"><span><em>${st.dayForms}</em> forms இன்று</span>${showRev ? html`<strong class="good-t">${money(st.dayIncome || 0)}</strong>` : html`<strong>${st.customers} customers</strong>`}</div>
+              <small class="muted">${showRev ? `இந்த மாதம்: ${money(st.monthIncome || 0)} (${st.monthForms} forms) · மொத்தம்: ${money(st.totalIncome || 0)}` : `இந்த மாதம்: ${st.monthForms} forms · மொத்தம்: ${st.totalForms}`}</small>
             </button>`)}
           </div>`)
         : String(html`<p class="muted">இன்னும் விண்ணப்பம் இல்லை.</p>`);
@@ -115,10 +121,11 @@ export function render(el) {
     window.desk.getLeaderboard(today).then((lb) => {
       const box = $('#dash-lb', el);
       if (!box) return;
+      const lbRev = !!lb.includeRevenue;
       box.innerHTML = String(html`
         <section class="card lb-spot">
           <div class="row between wrap gap mb">
-            <h3>${icon('trophy')} வாராந்திர முன்னணி · This Week Top Performers (Count Only)</h3>
+            <h3>${icon('trophy')} வாராந்திர முன்னணி · This Week Top Performers (${lbRev ? 'Revenue & Count' : 'Count Only'})</h3>
             <button class="btn sm primary" id="to-lb">Full Leaderboard →</button>
           </div>
           <div class="two-col lb-spot-grid">
@@ -126,13 +133,13 @@ export function render(el) {
               <span class="lb-medal-sm">🥇</span>
               <div><small class="muted">Top Employee (${fmtDate(lb.weekStart)} – ${fmtDate(lb.weekEnd)})</small>
               <b>${lb.topEmployee ? lb.topEmployee.name : 'இன்னும் பதிவு இல்லை'}</b>
-              ${lb.topEmployee ? html`<span><b>${lb.topEmployee.forms}</b> forms</span>` : ''}</div>
+              ${lb.topEmployee ? html`<span><b>${lb.topEmployee.forms}</b> forms${lbRev ? html` · <b class="good-t">${money(lb.topEmployee.income || 0)}</b>` : ''}</span>` : ''}</div>
             </div>
             <div class="lb-spot-item">
               <span class="lb-medal-sm">👑</span>
               <div><small class="muted">Top Manager Team</small>
               <b>${lb.topTeam ? lb.topTeam.managerName : 'இன்னும் பதிவு இல்லை'}</b>
-              ${lb.topTeam ? html`<span><b>${lb.topTeam.teamForms}</b> team forms</span>` : ''}</div>
+              ${lb.topTeam ? html`<span><b>${lb.topTeam.teamForms}</b> team forms${lbRev ? html` · <b class="good-t">${money(lb.topTeam.teamIncome || 0)}</b>` : ''}</span>` : ''}</div>
             </div>
           </div>
         </section>`);

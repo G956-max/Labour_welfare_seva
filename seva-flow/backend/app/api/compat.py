@@ -263,7 +263,13 @@ def leaderboard(request: Request, db: Session = Depends(get_db)) -> JSONResponse
     user, err = _require_user(request, db)
     if err is not None or user is None:
         return err or _err(401, "Login required")
-    return _ok(svc.compute_leaderboard(db, request.query_params.get("week")))
+    return _ok(
+        svc.compute_leaderboard(
+            db,
+            request.query_params.get("week"),
+            include_revenue=(user.role == "admin"),
+        )
+    )
 
 
 @router.get("/counts")
