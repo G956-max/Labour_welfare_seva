@@ -19,10 +19,43 @@ const h = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(
 const publicUser = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role });
 const receiptNum = (no) => { const m = /(\d+)\s*$/.exec(no || ''); return m ? Number(m[1]) : 0; };
 
+const REMOVED_CATEGORIES = new Set(['revenue certificate', 'ration card', 'ration']);
+const REMOVED_SERVICES = new Set([
+  'marriage claim',
+  'maternity claim',
+  'income certificate',
+  'nativity certificate',
+  'pan card apply',
+  'ration card change',
+  'ration card',
+]);
+
+function pruneSettingsCatalog(settings) {
+  if (!settings || typeof settings !== 'object') return settings;
+  const out = { ...settings };
+  if (Array.isArray(out.categories)) {
+    out.categories = out.categories.filter((c) => !REMOVED_CATEGORIES.has(String(c || '').trim().toLowerCase()));
+  }
+  if (Array.isArray(out.services)) {
+    out.services = out.services
+      .filter((s) => s && !REMOVED_SERVICES.has(String(s.name || '').trim().toLowerCase()))
+      .map((s) => (REMOVED_CATEGORIES.has(String(s.category || '').trim().toLowerCase()) ? { ...s, category: 'Others' } : s));
+  }
+  return out;
+}
+
 // ---------- role-based filtering of what a user may read ----------
 function visible(user, coll, data) {
   if (user.role === 'employee' && coll === 'links' && data) {
     return { ...data, password: data.password ? '(hidden)' : '' };
+  }
+  if (coll === 'doc' && data && (Array.isArray(data.categories) || Array.isArray(data.services))) {
+    const cleaned = pruneSettingsCatalog(data);
+    if (user.role !== 'admin' && cleaned.bankAccountNo) {
+      const acc = String(cleaned.bankAccountNo).replace(/\D/g, '');
+      return { ...cleaned, bankAccountNo: acc.length >= 4 ? `****${acc.slice(-4)}` : '****' };
+    }
+    return cleaned;
   }
   if (user.role !== 'admin' && coll === 'doc' && data && data.bankAccountNo) {
     const acc = String(data.bankAccountNo).replace(/\D/g, '');

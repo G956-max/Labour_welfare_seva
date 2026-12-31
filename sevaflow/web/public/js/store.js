@@ -9,6 +9,30 @@ export const STATUS_TA = {
 export const OPEN_STATUSES = ['Pending', 'Processing', 'Submitted'];
 export const RELATIONS = ['Self', 'Wife', 'Husband', 'Son', 'Daughter', 'Father', 'Mother', 'Brother', 'Sister', 'Other'];
 
+export const REMOVED_CATEGORIES = new Set(['revenue certificate', 'ration card', 'ration']);
+export const REMOVED_SERVICES = new Set([
+  'marriage claim',
+  'maternity claim',
+  'income certificate',
+  'nativity certificate',
+  'pan card apply',
+  'ration card change',
+  'ration card',
+]);
+
+function pruneSettingsCatalog(settings) {
+  if (!settings || typeof settings !== 'object') return settings;
+  if (Array.isArray(settings.categories)) {
+    settings.categories = settings.categories.filter((c) => !REMOVED_CATEGORIES.has(String(c || '').trim().toLowerCase()));
+  }
+  if (Array.isArray(settings.services)) {
+    settings.services = settings.services
+      .filter((s) => s && !REMOVED_SERVICES.has(String(s.name || '').trim().toLowerCase()))
+      .map((s) => (REMOVED_CATEGORIES.has(String(s.category || '').trim().toLowerCase()) ? { ...s, category: 'Others' } : s));
+  }
+  return settings;
+}
+
 function defaultData() {
   return {
     schema: 1,
@@ -39,7 +63,7 @@ function defaultData() {
       autoStart: false,         // start with Windows (hidden, tray only)
       dailyPopup: true,         // in-app "today's due list" once a day
       staff: ['Admin'],
-      categories: ['TN Nalavariyam', 'Revenue Certificate', 'Aadhaar / PAN', 'Ration Card', 'Pension', 'Others'],
+      categories: ['TN Nalavariyam', 'Aadhaar / PAN', 'Pension', 'Others'],
       services: [
         { id: uid(), name: 'Nalavariyam Registration', category: 'TN Nalavariyam', fee: 0, renewalMonths: 0 },
         { id: uid(), name: 'Nalavariyam Card Renewal', category: 'TN Nalavariyam', fee: 0, renewalMonths: 0 },
@@ -48,14 +72,8 @@ function defaultData() {
         { id: uid(), name: 'Education Claim 10th Pass', category: 'TN Nalavariyam', fee: 0, renewalMonths: 0 },
         { id: uid(), name: 'Education Claim 12th Pass', category: 'TN Nalavariyam', fee: 0, renewalMonths: 0 },
         { id: uid(), name: 'Education Claim Higher Studies', category: 'TN Nalavariyam', fee: 0, renewalMonths: 0 },
-        { id: uid(), name: 'Marriage Claim', category: 'TN Nalavariyam', fee: 0, renewalMonths: 0 },
-        { id: uid(), name: 'Maternity Claim', category: 'TN Nalavariyam', fee: 0, renewalMonths: 0 },
-        { id: uid(), name: 'Income Certificate', category: 'Revenue Certificate', fee: 0, renewalMonths: 12 },
-        { id: uid(), name: 'Community Certificate', category: 'Revenue Certificate', fee: 0, renewalMonths: 0 },
-        { id: uid(), name: 'Nativity Certificate', category: 'Revenue Certificate', fee: 0, renewalMonths: 0 },
+        { id: uid(), name: 'Community Certificate', category: 'Others', fee: 0, renewalMonths: 0 },
         { id: uid(), name: 'Aadhaar Update', category: 'Aadhaar / PAN', fee: 0, renewalMonths: 0 },
-        { id: uid(), name: 'PAN Card Apply', category: 'Aadhaar / PAN', fee: 0, renewalMonths: 0 },
-        { id: uid(), name: 'Ration Card Change', category: 'Ration Card', fee: 0, renewalMonths: 0 },
         { id: uid(), name: 'Old Age Pension', category: 'Pension', fee: 0, renewalMonths: 0 },
       ],
       // Editable defaults — verify against the current official scheme rules before relying on them.
@@ -110,7 +128,7 @@ export function replaceData(obj) {
 function mergeDefaults(saved) {
   const def = defaultData();
   const out = { ...def, ...saved };
-  out.settings = { ...def.settings, ...(saved.settings || {}) };
+  out.settings = pruneSettingsCatalog({ ...def.settings, ...(saved.settings || {}) });
   out.ui = { ...def.ui, ...(saved.ui || {}) };
   for (const k of ['customers', 'applications', 'enquiries', 'links', 'ledger', 'reminders']) if (!Array.isArray(out[k])) out[k] = [];
   if (!out.dismissed) out.dismissed = {};
