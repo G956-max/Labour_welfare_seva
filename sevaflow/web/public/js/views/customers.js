@@ -84,7 +84,6 @@ const REQUIRED_CUSTOMER_FIELDS = [
 const CUSTOMER_DOCS = [
   ['aadhaar', 'Aadhaar Card', 'ஆதார் அட்டை'],
   ['rationCard', 'Ration Card', 'ரேஷன் அட்டை'],
-  ['welfareCard', 'Welfare Card', 'நலவாரிய அட்டை'],
   ['passbook', 'Bank Passbook', 'வங்கி புத்தகம்'],
 ];
 
@@ -277,7 +276,7 @@ export function openCustomerForm(prefill = {}, onSaved) {
   const compressing = new Set();
   const d = openDrawer(isNew ? 'புதிய Customer' : `Edit — ${c.name}`, html`
     <form id="cust-form" class="form" novalidate>
-      ${isNew ? html`<div class="note">புதிய Customer உருவாக்க கீழே உள்ள அனைத்து (<b class="req">*</b>) விவரங்களும் 4 ஆவணங்களும் கட்டாயம் சேர்க்க வேண்டும். எவ்வளவு MB photo upload செய்தாலும் தானாக <b>50 KB-க்குள்</b> மாற்றப்படும்.</div>` : ''}
+      ${isNew ? html`<div class="note">புதிய Customer உருவாக்க கீழே உள்ள அனைத்து (<b class="req">*</b>) விவரங்களும் 3 ஆவணங்களும் கட்டாயம் சேர்க்க வேண்டும். எவ்வளவு MB photo upload செய்தாலும் தானாக <b>50 KB-க்குள்</b> மாற்றப்படும்.</div>` : ''}
       <div class="sec">அடிப்படை விவரம் · Basic</div>
       <div class="cols2">
         ${field('பெயர் / Name', 'name', c.name, { required: true, attrs: 'autofocus' })}
@@ -305,7 +304,7 @@ export function openCustomerForm(prefill = {}, onSaved) {
         ${field('Account No', 'accNo', c.accNo, { required: req, attrs: 'inputmode="numeric" minlength="9" maxlength="18" pattern="[0-9]{9,18}"', hint: '9–18 இலக்க எண்' })}
         ${field('IFSC', 'ifsc', c.ifsc, { required: req, attrs: 'maxlength="11" pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}" class="uppercase"', hint: 'உதா: UBIN0576077' })}
       </div>
-      <div class="sec">ஆவணங்கள் · Documents <small class="muted">(4 ஆவணங்கள் மட்டும் — தானாக ≤ 50 KB)</small></div>
+      <div class="sec">ஆவணங்கள் · Documents <small class="muted">(3 ஆவணங்கள் மட்டும் — தானாக ≤ 50 KB)</small></div>
       ${renderDocGrid(docsState, { required: req, customerName: c.name })}
       <div id="cust-form-err"></div>
       <div id="dup-warn"></div>
@@ -530,7 +529,7 @@ export function renderDetail(el, id) {
     <div class="detail-grid">
       <div class="detail-main">
         <div class="tabs" id="d-tabs">
-          ${[['family', `குடும்பம் (${(c.family || []).length})`], ['docs', `ஆவணங்கள் (${docCount}/4)`], ['apps', `விண்ணப்பங்கள் (${apps.length})`], ['eligibility', 'தகுதி'], ['notes', `குறிப்புகள் (${(c.notes || []).length})`]].map(([k, t]) => html`<button data-t="${k}" class="${detailTab === k ? 'on' : ''}">${t}</button>`)}
+          ${[['family', `குடும்பம் (${(c.family || []).length})`], ['docs', `ஆவணங்கள் (${docCount}/3)`], ['apps', `விண்ணப்பங்கள் (${apps.length})`], ['eligibility', 'தகுதி'], ['notes', `குறிப்புகள் (${(c.notes || []).length})`]].map(([k, t]) => html`<button data-t="${k}" class="${detailTab === k ? 'on' : ''}">${t}</button>`)}
         </div>
         <div id="d-tab-body" class="card"></div>
       </div>
@@ -610,9 +609,9 @@ function drawTab(c, apps) {
       <div class="row between mb-sm">
         <div>
           <h3>ஆவணங்கள் · Documents</h3>
-          <p class="muted">Aadhaar, Ration Card, Welfare Card, Bank Passbook மட்டுமே தனித்தனியாக upload செய்யலாம் — தானாக ≤ 50 KB ஆகும்.</p>
+          <p class="muted">Aadhaar, Ration Card, Bank Passbook மட்டுமே தனித்தனியாக upload செய்யலாம் — தானாக ≤ 50 KB ஆகும்.</p>
         </div>
-        <span class="chip ${docCountOf(c) === 4 ? 'good' : ''}" id="tab-doc-cnt">${docCountOf(c)}/4 Uploaded</span>
+        <span class="chip ${docCountOf(c) === 3 ? 'good' : ''}" id="tab-doc-cnt">${docCountOf(c)}/3 Uploaded</span>
       </div>
       ${renderDocGrid(c.documents, { customerName: c.name, canDownload: true })}`);
     bindDocGrid(body, c.documents, {
@@ -631,9 +630,9 @@ function drawTab(c, apps) {
         }
         const cnt = docCountOf(c);
         const chip = $('#tab-doc-cnt', body);
-        if (chip) { chip.textContent = `${cnt}/4 Uploaded`; chip.className = `chip ${cnt === 4 ? 'good' : ''}`; }
+        if (chip) { chip.textContent = `${cnt}/3 Uploaded`; chip.className = `chip ${cnt === 3 ? 'good' : ''}`; }
         const tabBtn = $('#d-tabs button[data-t="docs"]');
-        if (tabBtn) tabBtn.textContent = `ஆவணங்கள் (${cnt}/4)`;
+        if (tabBtn) tabBtn.textContent = `ஆவணங்கள் (${cnt}/3)`;
         return true;
       },
     });
@@ -691,7 +690,7 @@ export function openReminderForm(customerId) {
     closeDrawer(); toast('Reminder சேர்க்கப்பட்டது'); refresh();
   };
 }
-// ---------------- standalone Documents page (ONLY 4 KYC docs) ----------------
+// ---------------- standalone Documents page (ONLY 3 KYC docs) ----------------
 let docPageCustomerId = '';
 
 export function renderDocumentsPage(el) {
@@ -703,7 +702,7 @@ export function renderDocumentsPage(el) {
     <div class="page-head">
       <div>
         <h1>Documents <span class="ta">ஆவணங்கள்</span></h1>
-        <p class="muted">Aadhaar Card, Ration Card, Welfare Card, Bank Passbook — இவை 4 மட்டும் தனித்தனியாக upload செய்யலாம் (தானாக ≤ 50 KB JPEG).</p>
+        <p class="muted">Aadhaar Card, Ration Card, Bank Passbook — இவை 3 மட்டும் தனித்தனியாக upload செய்யலாம் (தானாக ≤ 50 KB JPEG).</p>
       </div>
       <div class="row gap">
         <button class="btn primary" id="dp-new-cust">${icon('plus')} புதிய Customer</button>
@@ -715,7 +714,7 @@ export function renderDocumentsPage(el) {
           <div class="search-inline grow">${icon('search')}<input id="dp-search" placeholder="Customer பெயர் / Mobile / Aadhaar தேடு…"></div>
           <label class="fld dp-pick">
             <select id="dp-select">
-              ${customers.map((x) => html`<option value="${x.id}" ${raw(x.id === docPageCustomerId ? 'selected' : '')}>${x.name} — ${x.mobile} (${docCountOf(x)}/4)</option>`)}
+              ${customers.map((x) => html`<option value="${x.id}" ${raw(x.id === docPageCustomerId ? 'selected' : '')}>${x.name} — ${x.mobile} (${docCountOf(x)}/3)</option>`)}
             </select>
           </label>
         </div>
@@ -747,7 +746,7 @@ export function renderDocumentsPage(el) {
             <p class="muted">ஒவ்வொரு document-க்கும் தனி Upload button — image filename &amp; original MB அளவு காட்டி தானாக <b>≤ 50 KB</b> ஆகும்.</p>
           </div>
           <div class="row gap">
-            <span class="chip ${cnt === 4 ? 'good' : ''}" id="dp-cnt">${cnt}/4 Uploaded</span>
+            <span class="chip ${cnt === 3 ? 'good' : ''}" id="dp-cnt">${cnt}/3 Uploaded</span>
             <button type="button" class="btn sm" id="dp-open-prof">${icon('eye')} Customer Profile</button>
           </div>
         </div>
@@ -770,9 +769,9 @@ export function renderDocumentsPage(el) {
         }
         const n = docCountOf(c);
         const chip = $('#dp-cnt', wrap);
-        if (chip) { chip.textContent = `${n}/4 Uploaded`; chip.className = `chip ${n === 4 ? 'good' : ''}`; }
+        if (chip) { chip.textContent = `${n}/3 Uploaded`; chip.className = `chip ${n === 3 ? 'good' : ''}`; }
         const opt = $(`#dp-select option[value="${c.id}"]`, el);
-        if (opt) opt.textContent = `${c.name} — ${c.mobile} (${n}/4)`;
+        if (opt) opt.textContent = `${c.name} — ${c.mobile} (${n}/3)`;
         return true;
       },
     });
@@ -782,7 +781,7 @@ export function renderDocumentsPage(el) {
   sel.onchange = () => { docPageCustomerId = sel.value; paintCustomer(); };
   $('#dp-search', el).oninput = debounce((e) => {
     const rows = searchCustomers(e.target.value, 200);
-    sel.innerHTML = String(rows.map((x) => html`<option value="${x.id}" ${raw(x.id === docPageCustomerId ? 'selected' : '')}>${x.name} — ${x.mobile} (${docCountOf(x)}/4)</option>`));
+    sel.innerHTML = String(rows.map((x) => html`<option value="${x.id}" ${raw(x.id === docPageCustomerId ? 'selected' : '')}>${x.name} — ${x.mobile} (${docCountOf(x)}/3)</option>`));
     if (rows.length && !rows.some((x) => x.id === docPageCustomerId)) docPageCustomerId = rows[0].id;
     sel.value = docPageCustomerId;
     paintCustomer();

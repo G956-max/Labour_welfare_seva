@@ -19,7 +19,6 @@ TINY_PNG = (
 TINY_DOCS = {
     "aadhaar": {"dataUrl": TINY_PNG, "name": "aadhaar.jpg", "sizeBytes": 68},
     "rationCard": {"dataUrl": TINY_PNG, "name": "ration.jpg", "sizeBytes": 68},
-    "welfareCard": {"dataUrl": TINY_PNG, "name": "welfare.jpg", "sizeBytes": 68},
     "passbook": {"dataUrl": TINY_PNG, "name": "passbook.jpg", "sizeBytes": 68},
 }
 OVERSIZED_DOC_URL = "data:image/jpeg;base64," + base64.b64encode(b"\xff" * (51 * 1024)).decode()

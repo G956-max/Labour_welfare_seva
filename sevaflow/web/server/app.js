@@ -106,7 +106,6 @@ function validateNewCustomer(rec) {
 const REQUIRED_CUSTOMER_DOCS = [
   ['aadhaar', 'Aadhaar Card'],
   ['rationCard', 'Ration Card'],
-  ['welfareCard', 'Welfare Card'],
   ['passbook', 'Bank Passbook'],
 ];
 const DOC_MAX_BYTES = 50 * 1024; // 50 KB binary limit
@@ -137,7 +136,7 @@ function mergePreservedCustomerDocs(docs, oldDocs) {
   if (!docs || typeof docs !== 'object' || Array.isArray(docs)) return docs;
   if (!oldDocs || typeof oldDocs !== 'object') return docs;
   const merged = { ...docs };
-  for (const [key] of REQUIRED_CUSTOMER_DOCS) {
+  for (const key of ['aadhaar', 'rationCard', 'welfareCard', 'passbook']) {
     const cur = merged[key];
     if (cur && typeof cur === 'object' && !cur.dataUrl && cur.hasFile && oldDocs[key] && oldDocs[key].dataUrl) {
       merged[key] = oldDocs[key];
@@ -148,16 +147,17 @@ function mergePreservedCustomerDocs(docs, oldDocs) {
 
 function validateCustomerDocuments(docs, requiredAll, oldDocs = null) {
   if (docs === undefined || docs === null) {
-    if (requiredAll) throw new BadRequest('Aadhaar, Ration Card, Welfare Card, and Bank Passbook photos are required.');
+    if (requiredAll) throw new BadRequest('Aadhaar, Ration Card, and Bank Passbook photos are required.');
     return;
   }
   if (typeof docs !== 'object' || Array.isArray(docs)) {
     throw new BadRequest('Invalid documents format.');
   }
   const allowedDocKeys = new Set(REQUIRED_CUSTOMER_DOCS.map(([k]) => k));
+  const hasLegacyWelfare = !requiredAll && !!(oldDocs && typeof oldDocs === 'object' && oldDocs.welfareCard && oldDocs.welfareCard.dataUrl);
   for (const extraKey of Object.keys(docs)) {
-    if (!allowedDocKeys.has(extraKey)) {
-      throw new BadRequest('Only Aadhaar Card, Ration Card, Welfare Card, and Bank Passbook documents are allowed.');
+    if (!allowedDocKeys.has(extraKey) && !(extraKey === 'welfareCard' && hasLegacyWelfare)) {
+      throw new BadRequest('Only Aadhaar Card, Ration Card, and Bank Passbook documents are allowed.');
     }
   }
   for (const [key, label] of REQUIRED_CUSTOMER_DOCS) {

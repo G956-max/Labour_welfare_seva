@@ -580,7 +580,6 @@ _REQUIRED_CUSTOMER_FIELDS = (
 _REQUIRED_CUSTOMER_DOCS = (
     ("aadhaar", "Aadhaar Card"),
     ("rationCard", "Ration Card"),
-    ("welfareCard", "Welfare Card"),
     ("passbook", "Bank Passbook"),
 )
 _DOC_MAX_BYTES = 50 * 1024  # 50 KB binary limit
@@ -594,17 +593,24 @@ def _validate_customer_documents(
     if docs is None:
         if required_all:
             raise BadCompatPayloadError(
-                "Aadhaar, Ration Card, Welfare Card, and Bank Passbook photos are required."
+                "Aadhaar, Ration Card, and Bank Passbook photos are required."
             )
         return
     if not isinstance(docs, dict):
         raise BadCompatPayloadError("Invalid documents format.")
     allowed_doc_keys = {key for key, _ in _REQUIRED_CUSTOMER_DOCS}
+    has_legacy_welfare = (
+        not required_all
+        and isinstance(old_docs, dict)
+        and isinstance(old_docs.get("welfareCard"), dict)
+        and bool(old_docs["welfareCard"].get("dataUrl"))
+    )
     for extra_key in docs:
-        if extra_key not in allowed_doc_keys:
+        if extra_key not in allowed_doc_keys and not (
+            extra_key == "welfareCard" and has_legacy_welfare
+        ):
             raise BadCompatPayloadError(
-                "Only Aadhaar Card, Ration Card, Welfare Card, and Bank Passbook "
-                "documents are allowed."
+                "Only Aadhaar Card, Ration Card, and Bank Passbook documents are allowed."
             )
     for key, label in _REQUIRED_CUSTOMER_DOCS:
         item = docs.get(key)
